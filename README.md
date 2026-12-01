@@ -1,3 +1,23 @@
+<!-- studio-header:start -->
+<div align="center">
+
+<a href="https://github.com/panghuli-studio"><img src="https://avatars.githubusercontent.com/u/314172019?v=4" alt="ppanel-server" width="88" height="88"></a>
+
+# ppanel-server
+
+**Panghuli Studio 派生仓库 · perfect-panel/backend**
+
+<a href="#overview">项目介绍</a> · <a href="https://github.com/panghuli-studio/ppanel-server/issues">问题反馈</a> · <a href="#support">赞助</a>
+
+<a href="https://github.com/perfect-panel/backend"><img src="https://img.shields.io/badge/upstream-perfect--panel%2Fbackend-8b5cf6?style=flat-square" alt="Upstream"></a>
+
+</div>
+<!-- studio-header:end -->
+
+<a id="overview"></a>
+
+## 上游项目
+
 # PPanel Server
 
 <div align="center">
@@ -321,3 +341,18 @@ Please give these projects a ⭐ to support the open-source movement!
 ## 📄 License
 
 This project is licensed under the [GPL-3.0 License](LICENSE).
+
+<a id="support"></a>
+
+## 支持 Panghuli Studio 维护
+
+<!-- studio-support:start -->
+<div align="center">
+
+<a href="https://github.com/sponsors/panghuli-studio"><img src="https://img.shields.io/badge/GitHub-Sponsors-30363d?style=for-the-badge&amp;logo=githubsponsors&amp;logoColor=EA4AAA" alt="GitHub Sponsors" height="28"></a>
+<a href="https://paypal.me/phenix3443"><img src="https://img.shields.io/badge/PayPal-00457C?style=for-the-badge&amp;logo=paypal&amp;logoColor=white" alt="PayPal" height="28"></a>
+<a href="https://panghuli-studio.github.io/.github/sponsor/?open=wechat"><img src="https://img.shields.io/badge/WeChat-07C160?style=for-the-badge&amp;logo=wechat&amp;logoColor=white" alt="WeChat Pay" height="28"></a>
+<a href="https://panghuli-studio.github.io/.github/sponsor/?open=alipay"><img src="https://img.shields.io/badge/Alipay-1677FF?style=for-the-badge&amp;logo=alipay&amp;logoColor=white" alt="Alipay" height="28"></a>
+
+</div>
+<!-- studio-support:end -->
