@@ -1,15 +1,6 @@
 name: Performance
 
 on:
-  pull_request:
-    branches: ["master", "main", "dev"]
-    paths:
-      - "internal/**"
-      - "pkg/httpx/**"
-      - "scripts/perf/**"
-      - "go.mod"
-      - "go.sum"
-      - ".github/workflows/performance.yml"
   workflow_dispatch:
     inputs:
       bench_time:
@@ -23,6 +14,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   http-server-benchmark:
