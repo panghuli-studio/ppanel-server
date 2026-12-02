@@ -35,3 +35,5 @@ BRANCH_STRATEGY.md
 plugins/**/*.wasm
 !plugins/**/.gitkeep
 .tools/
+
+.worktrees/
