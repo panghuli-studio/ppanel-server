@@ -16,6 +16,10 @@ permissions:
   # dispatch Release 需要；见下面 "Trigger release build" 那一步的注释。
   actions: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   tag-release:
     runs-on: ubuntu-latest
