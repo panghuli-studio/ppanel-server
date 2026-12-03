@@ -55,4 +55,8 @@ if "perfect-panel/ppanel-docs" in TEXT or "ppanel-docs" in TEXT:
     fail("workflow must not checkout or write perfect-panel/ppanel-docs")
 if re.search(r"openapi2ts", TEXT, re.IGNORECASE):
     fail("workflow must not run openapi2ts")
+sync_conditions = re.findall(r"^\s*if: (github\.event_name[^\n]+)$", TEXT, re.MULTILINE)
+if len(sync_conditions) != 3 or any("github.repository == 'perfect-panel/backend'" not in condition for condition in sync_conditions):
+    fail("cross-repository Swagger writes must be restricted to the upstream backend repository")
+
 print("Swagger workflow contract OK")
