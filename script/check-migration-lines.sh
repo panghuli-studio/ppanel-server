@@ -8,7 +8,7 @@ readonly MIGRATION_DIR=internal/app/migration/schema/database
 readonly LEGACY_MIGRATION_DIR=initialize/migrate/database
 
 extract_numbers() {
-  sed -n 's#.*/\([0-9]\{5\}\)_.*\.up\.sql$#\1#p' | sort -u
+  sed -n 's#.*/\([0-9]\{5\}\)_.*\.up\.sql$#\1#p' | sort
 }
 
 ref_migration_numbers() {
@@ -31,6 +31,13 @@ fi
 status=0
 mysql_numbers="$(local_migration_numbers mysql)"
 postgres_numbers="$(local_migration_numbers postgres)"
+for dialect in mysql postgres; do
+  duplicates="$(local_migration_numbers "$dialect" | uniq -d)"
+  if [ -n "$duplicates" ]; then
+    echo "duplicate migration version in $dialect: $duplicates"
+    status=1
+  fi
+done
 asymmetric="$(comm -3 <(echo "$mysql_numbers") <(echo "$postgres_numbers") | tr -d '\t')"
 if [ -n "$asymmetric" ]; then
   echo "These migrations are missing one of the two dialects:"

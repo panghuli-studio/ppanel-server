@@ -82,6 +82,13 @@ func (r *migrationLineRepo) applyChange(change string) {
 	r.t.Helper()
 	switch change {
 	case "":
+	case "duplicate":
+		for _, dialect := range []string{"mysql", "postgres"} {
+			path := filepath.Join(r.dir, migrationPath, dialect, "02001_duplicate.up.sql")
+			if err := os.WriteFile(path, []byte("SELECT 1;\n"), 0644); err != nil {
+				r.t.Fatal(err)
+			}
+		}
 	case "missing", "asymmetric":
 		dialects := []string{"postgres"}
 		if change == "missing" {
@@ -127,6 +134,7 @@ func TestMigrationLineGuardAcrossDirectoryMove(t *testing.T) {
 		{"missing stable migration", legacyMigrationPath, "missing", "exist on HEAD but not here"},
 		{"missing dialect", legacyMigrationPath, "asymmetric", "missing one of the two dialects"},
 		{"backdated migration", legacyMigrationPath, "01999", "falls below 02001"},
+		{"duplicate version", legacyMigrationPath, "duplicate", "duplicate migration version"},
 		{"next migration", legacyMigrationPath, "02002", ""},
 		{"higher migration", legacyMigrationPath, "03000", ""},
 	} {
