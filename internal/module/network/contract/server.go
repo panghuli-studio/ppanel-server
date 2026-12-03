@@ -319,21 +319,25 @@ type UpdateServerNodeConfigRequest struct {
 }
 
 type Server struct {
-	ListenerRevision       int64        `json:"listener_revision,omitempty"`
-	ListenerMode           bool         `json:"listener_mode,omitempty"`
-	Id                     int64        `json:"id"`
-	Name                   string       `json:"name"`
-	Country                string       `json:"country"`
-	City                   string       `json:"city"`
-	Address                string       `json:"address"`
-	Sort                   int          `json:"sort"`
-	Protocols              []Protocol   `json:"protocols"`
-	LastReportedAt         int64        `json:"last_reported_at"`
-	Status                 ServerStatus `json:"status"`
-	CreatedAt              int64        `json:"created_at"`
-	UpdatedAt              int64        `json:"updated_at"`
-	TargetVersion          string       `json:"target_version"`
-	EffectiveTargetVersion string       `json:"effective_target_version"`
+	ListenerRevision int64        `json:"listener_revision,omitempty"`
+	ListenerMode     bool         `json:"listener_mode,omitempty"`
+	Id               int64        `json:"id"`
+	Name             string       `json:"name"`
+	Country          string       `json:"country"`
+	City             string       `json:"city"`
+	Address          string       `json:"address"`
+	Sort             int          `json:"sort"`
+	Protocols        []Protocol   `json:"protocols"`
+	LastReportedAt   int64        `json:"last_reported_at"`
+	Status           ServerStatus `json:"status"`
+	CreatedAt        int64        `json:"created_at"`
+	UpdatedAt        int64        `json:"updated_at"`
+	// TargetVersion 是这个节点的版本策略：空串=不自动升级，latest=跟随最新，
+	// 或一个具体 tag。每个节点自己说了算，没有全局层可以回落。
+	TargetVersion string `json:"target_version"`
+	// EffectiveTargetVersion 是 latest 解析成具体 tag 之后、真正会下发的版本。
+	// 界面显示的和实际下发的必须是同一个值，所以由服务端算。
+	EffectiveTargetVersion string `json:"effective_target_version"`
 }
 
 type ServerBasic struct {

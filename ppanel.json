@@ -17605,7 +17605,6 @@
                 },
                 "latest_version": {
                     "type": "string"
-
                 },
                 "listener_certificates": {
                     "type": "object",
