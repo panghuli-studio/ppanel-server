@@ -11,8 +11,8 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
-	"github.com/perfect-panel/server/internal/infra/requestctx"
-	"github.com/perfect-panel/server/internal/module/billing"
+	"github.com/perfect-panel/backend/internal/infra/requestctx"
+	"github.com/perfect-panel/backend/internal/module/billing"
 )
 
 func TestPaymentNotifyHandler_writesErrorEnvelope_whenPlatformIsMissing(t *testing.T) {
@@ -248,5 +248,55 @@ func assertPaymentNotifyError(t *testing.T, ctx *app.RequestContext, wantStatus 
 	}
 	if response.Msg != wantMessage {
 		t.Fatalf("expected message %q, got %q", wantMessage, response.Msg)
+	}
+}
+
+func TestGMPayAcknowledgement(t *testing.T) {
+	style, ok := billing.New(billing.Deps{}).PaymentCallbackStyle("GMPay")
+	if !ok || !style.Body {
+		t.Fatal("GMPay requires the signed JSON body")
+	}
+	ctx := serveNotify(t, notifyService{style: style}, "GMPay")
+	if ctx.Response.StatusCode() != http.StatusOK || string(ctx.Response.Body()) != "success" {
+		t.Fatalf("acknowledgement = %d %q", ctx.Response.StatusCode(), ctx.Response.Body())
+	}
+	for _, tt := range []struct {
+		err    error
+		status int
+	}{
+		{billing.ErrInvalidPaymentCallback, http.StatusBadRequest},
+		{errors.New("activation queue unavailable"), http.StatusInternalServerError},
+	} {
+		ctx := serveNotify(t, notifyService{style: style, err: tt.err}, "GMPay")
+		assertPaymentNotifyError(t, ctx, tt.status)
+	}
+}
+
+type paypalNotifyProbe struct {
+	notifyService
+	received billing.PaymentNotification
+}
+
+func (p *paypalNotifyProbe) PaymentNotify(_ context.Context, n billing.PaymentNotification) error {
+	p.received = n
+	return p.err
+}
+func TestPayPalWebhookDeliveryHeaders(t *testing.T) {
+	style, ok := billing.New(billing.Deps{}).PaymentCallbackStyle("PayPal")
+	if !ok || !style.StatusFailure {
+		t.Fatal("missing PayPal status-based webhook")
+	}
+	probe := &paypalNotifyProbe{notifyService: notifyService{style: style}}
+	ctx := server.Default().NewContext()
+	ctx.Request.Header.SetMethod(http.MethodPost)
+	for k, v := range map[string]string{"PAYPAL-TRANSMISSION-ID": "id", "PAYPAL-TRANSMISSION-TIME": "time", "PAYPAL-TRANSMISSION-SIG": "sig", "PAYPAL-CERT-URL": "cert", "PAYPAL-AUTH-ALGO": "algo"} {
+		ctx.Request.Header.Set(k, v)
+	}
+	const body = `{ "event_type": "CHECKOUT.ORDER.APPROVED" }`
+	ctx.Request.SetBodyString(body)
+	PaymentNotifyHandler(probe)(context.WithValue(t.Context(), requestctx.CtxKeyPlatform, "PayPal"), ctx)
+	h := probe.received.PayPalTransmission
+	if h.ID != "id" || h.Time != "time" || h.Signature != "sig" || h.CertURL != "cert" || h.Algorithm != "algo" || string(probe.received.Body) != body {
+		t.Fatal("lost signed delivery metadata")
 	}
 }

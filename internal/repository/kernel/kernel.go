@@ -13,11 +13,11 @@ import (
 	"context"
 	"time"
 
-	"github.com/perfect-panel/server/internal/module/platform/entity/inbox"
-	"github.com/perfect-panel/server/internal/module/platform/entity/log"
-	"github.com/perfect-panel/server/internal/module/platform/entity/outbox"
-	"github.com/perfect-panel/server/internal/module/platform/entity/system"
-	"github.com/perfect-panel/server/internal/module/platform/entity/task"
+	"github.com/perfect-panel/backend/internal/module/platform/entity/inbox"
+	"github.com/perfect-panel/backend/internal/module/platform/entity/log"
+	"github.com/perfect-panel/backend/internal/module/platform/entity/outbox"
+	"github.com/perfect-panel/backend/internal/module/platform/entity/system"
+	"github.com/perfect-panel/backend/internal/module/platform/entity/task"
 )
 
 // SystemRepo manages the system table: the settings administrators edit,
@@ -94,7 +94,15 @@ type OutboxRepo interface {
 // records that it processed an event inside its own transaction, so
 // at-least-once deliveries and reconciliation replays never apply the same
 // mutation twice.
+type TrafficReportReceipts interface {
+	CheckTrafficReceipt(context.Context, string, string) (bool, error)
+	AdmitTrafficReport(context.Context, *inbox.TrafficReport) error
+	PendingTrafficReports(context.Context, int64, time.Time, int) ([]inbox.TrafficReport, error)
+	ClaimTrafficReportUsage(context.Context, string) (bool, error)
+	FinishTrafficReport(context.Context, string) (bool, error)
+}
 type InboxRepo interface {
+	TrafficReportReceipts
 	// Find returns the processed marker, or (nil, nil) when the step has not
 	// run yet.
 	Find(ctx context.Context, consumer, eventKey string) (*inbox.Record, error)

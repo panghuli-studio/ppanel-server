@@ -4,12 +4,14 @@ package server
 
 import (
 	"context"
+	"errors"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/perfect-panel/server/internal/module/network"
-	dto "github.com/perfect-panel/server/internal/module/network/contract"
-	"github.com/perfect-panel/server/internal/transport/http/validation"
-	"github.com/perfect-panel/server/pkg/httpx"
+	"github.com/perfect-panel/backend/internal/module/network"
+	dto "github.com/perfect-panel/backend/internal/module/network/contract"
+	"github.com/perfect-panel/backend/internal/module/network/entity/node"
+	"github.com/perfect-panel/backend/internal/transport/http/validation"
+	"github.com/perfect-panel/backend/pkg/httpx"
 )
 
 // CreateServerHandler documents Create Server.
@@ -36,6 +38,10 @@ func CreateServerHandler(service network.Service) app.HandlerFunc {
 		}
 
 		err := service.CreateServer(c, &req)
+		if errors.Is(err, node.ErrListenerConflict) {
+			ctx.JSON(409, httpx.Error(409, err.Error()))
+			return
+		}
 		httpx.HttpResult(ctx, nil, err)
 	}
 }

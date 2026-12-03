@@ -4,9 +4,9 @@ import (
 	"context"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/perfect-panel/server/internal/module/network"
-	dto "github.com/perfect-panel/server/internal/module/network/contract"
-	"github.com/perfect-panel/server/internal/transport/http/validation"
+	"github.com/perfect-panel/backend/internal/module/network"
+	dto "github.com/perfect-panel/backend/internal/module/network/contract"
+	"github.com/perfect-panel/backend/internal/transport/http/validation"
 )
 
 // UserTrafficReporter is the part of the network facade
@@ -24,8 +24,10 @@ var _ UserTrafficReporter = network.Service(nil)
 // @Accept json,application/protobuf
 // @Produce json,application/protobuf
 // @Security NodeSecret
+// @Param Idempotency-Key header string false "Stable ID of this immutable traffic batch, reused on retry"
 // @Param request body dto.ServerPushUserTrafficRequest true "Request parameters"
 // @Success 200 {object} httpx.ResponseSuccessBean
+// @Failure 409 {object} httpx.ResponseSuccessBean "Batch ID reused with different traffic"
 // @Router /v1/server/push [post]
 func ServerPushUserTrafficHandler(service UserTrafficReporter) app.HandlerFunc {
 	return func(c context.Context, ctx *app.RequestContext) {
@@ -40,11 +42,16 @@ func ServerPushUserTrafficHandler(service UserTrafficReporter) app.HandlerFunc {
 			return
 		}
 		req.ServerCommon = commonReq
+		req.ReportID = string(ctx.GetHeader("Idempotency-Key"))
 		if validateErr := validation.Validate(&req); validateErr != nil {
 			writeParamError(ctx, validateErr)
 			return
 		}
 
-		writeServerReportResult(ctx, service.ServerPushUserTraffic(c, &req))
+		err = service.ServerPushUserTraffic(c, &req)
+		if err == nil && req.ListenerID != "" {
+			ctx.Header("Idempotency-Key", req.ReportID)
+		}
+		writeServerReportResult(ctx, err)
 	}
 }

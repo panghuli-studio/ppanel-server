@@ -6,17 +6,17 @@ import (
 	"fmt"
 	"strings"
 
-	dto "github.com/perfect-panel/server/internal/module/billing/contract"
-	"github.com/perfect-panel/server/internal/module/billing/entity/order"
-	"github.com/perfect-panel/server/internal/module/billing/entity/payment"
-	walletEntity "github.com/perfect-panel/server/internal/module/billing/entity/wallet"
-	"github.com/perfect-panel/server/internal/module/billing/internal/exchangerate"
-	"github.com/perfect-panel/server/internal/module/billing/internal/gateway"
-	"github.com/perfect-panel/server/internal/module/billing/internal/ledger"
-	"github.com/perfect-panel/server/internal/module/identity/entity/user"
-	"github.com/perfect-panel/server/internal/repository"
-	"github.com/perfect-panel/server/pkg/logger"
-	"github.com/perfect-panel/server/pkg/xerr"
+	dto "github.com/perfect-panel/backend/internal/module/billing/contract"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/payment"
+	walletEntity "github.com/perfect-panel/backend/internal/module/billing/entity/wallet"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/exchangerate"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/gateway"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/ledger"
+	"github.com/perfect-panel/backend/internal/module/identity/entity/user"
+	"github.com/perfect-panel/backend/internal/repository"
+	"github.com/perfect-panel/backend/pkg/logger"
+	"github.com/perfect-panel/backend/pkg/xerr"
 )
 
 // Checkout starts the payment of a pending order: a gateway checkout the
@@ -99,6 +99,9 @@ func (s *Service) payThroughGateway(ctx context.Context, orderInfo *order.Order,
 	if err != nil {
 		return nil, xerr.Wrapf(err, xerr.ERROR, "open %s gateway", method.Platform)
 	}
+	if err := gateway.ValidateReturnURL(gw.Platform(), returnURL, s.siteHost(), method.Domain); err != nil {
+		return nil, err
+	}
 	// The callback is resolved before the payment expectation is recorded:
 	// an order with a recorded expectation counts as sent to the gateway
 	// when it closes.
@@ -119,9 +122,16 @@ func (s *Service) payThroughGateway(ctx context.Context, orderInfo *order.Order,
 		Charge:    charge,
 		NotifyURL: notifyURL,
 		ReturnURL: returnURL,
+		SiteHost:  s.siteHost(),
 		Subject:   s.siteName(),
 		Payer:     gateway.Payer{UserID: orderInfo.UserId},
 		Claim:     s.claimTrade(orderInfo),
+		BeginSession: func(ctx context.Context) (bool, error) {
+			return s.deps.Orders.BeginPaymentSession(ctx, orderInfo.OrderNo)
+		},
+		CompleteSession: func(ctx context.Context, tradeNo, session string) (bool, error) {
+			return s.deps.Orders.CompletePaymentSession(ctx, orderInfo.OrderNo, tradeNo, session)
+		},
 	})
 	if err != nil {
 		return nil, xerr.Wrapf(err, xerr.ERROR, "start %s payment of order %s", method.Platform, orderInfo.OrderNo)
@@ -164,7 +174,8 @@ func (s *Service) expectedCharge(ctx context.Context, gw gateway.Gateway, orderI
 	if latest.PaymentCurrency == "" {
 		return gateway.Charge{}, xerr.Errorf(xerr.OrderStatusError, "payment checkout is being initialized; retry")
 	}
-	orderInfo.PaymentAmount, orderInfo.PaymentCurrency, orderInfo.TradeNo = latest.PaymentAmount, latest.PaymentCurrency, latest.TradeNo
+	orderInfo.PaymentAmount, orderInfo.PaymentCurrency = latest.PaymentAmount, latest.PaymentCurrency
+	orderInfo.TradeNo, orderInfo.PaymentSession = latest.TradeNo, latest.PaymentSession
 	return s.recordedCharge(gw, orderInfo)
 }
 

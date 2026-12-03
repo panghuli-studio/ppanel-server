@@ -8,9 +8,9 @@ import (
 	"testing"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	appconfig "github.com/perfect-panel/server/internal/config"
-	"github.com/perfect-panel/server/internal/module/platform"
-	"github.com/perfect-panel/server/internal/transport/http/routes"
+	appconfig "github.com/perfect-panel/backend/internal/config"
+	"github.com/perfect-panel/backend/internal/module/platform"
+	"github.com/perfect-panel/backend/internal/transport/http/routes"
 )
 
 func TestRequestMetricsExposeServerErrorCount(t *testing.T) {

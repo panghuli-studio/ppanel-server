@@ -6,8 +6,8 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/perfect-panel/server/internal/infra/protocolkey"
-	"github.com/perfect-panel/server/internal/module/network/entity/node"
+	"github.com/perfect-panel/backend/internal/infra/protocolkey"
+	"github.com/perfect-panel/backend/internal/module/network/entity/node"
 )
 
 const (
@@ -156,6 +156,10 @@ func ensureShadowsocks2022ServerKey(protocol *node.Protocol, existing map[string
 			protocol.ServerKey = key
 			return
 		}
+	}
+	if strings.TrimSpace(protocol.ServerKey) == "" {
+		protocol.ServerKey = protocolkey.GenerateCipher(randomServerKeySeed(), length)
+		return
 	}
 	if len(protocol.ServerKey) != length {
 		protocol.ServerKey = protocolkey.GenerateCipher(protocol.ServerKey, length)

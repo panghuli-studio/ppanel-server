@@ -6,16 +6,17 @@ import (
 	"errors"
 	"time"
 
-	"github.com/hibiken/asynq"
-	"github.com/perfect-panel/server/internal/config"
-	"github.com/perfect-panel/server/internal/infra/taskqueue"
-	"github.com/perfect-panel/server/internal/module/billing"
-	"github.com/perfect-panel/server/internal/module/identity"
-	"github.com/perfect-panel/server/internal/module/identity/entity/user"
-	"github.com/perfect-panel/server/internal/module/subscription"
-	"github.com/perfect-panel/server/internal/module/subscription/entity/subscribe"
-	"github.com/perfect-panel/server/internal/module/subscription/entity/usersub"
-	"github.com/perfect-panel/server/internal/repository"
+	"github.com/pars-aria-labs/asynq"
+	"github.com/perfect-panel/backend/internal/config"
+	"github.com/perfect-panel/backend/internal/infra/rediskeys"
+	"github.com/perfect-panel/backend/internal/infra/taskqueue"
+	"github.com/perfect-panel/backend/internal/module/billing"
+	"github.com/perfect-panel/backend/internal/module/identity"
+	"github.com/perfect-panel/backend/internal/module/identity/entity/user"
+	"github.com/perfect-panel/backend/internal/module/subscription"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/subscribe"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/usersub"
+	"github.com/perfect-panel/backend/internal/repository"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -42,6 +43,7 @@ func newBillingModule(c config.Config, store repository.Store, queue *taskqueue.
 		Tx:           store,
 		Queue:        activationQueue{client: queue},
 		Redis:        rds,
+		RedisPrefix:  rediskeys.New(c.Redis.KeyPrefix),
 		SingleModel:  func() bool { return srv.Runtime.Config().Subscribe.SingleModel },
 		CurrencyUnit: func() string { return srv.Runtime.Config().Currency.Unit },
 

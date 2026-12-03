@@ -8,9 +8,9 @@ package adminserver
 import (
 	"context"
 
-	"github.com/perfect-panel/server/internal/config"
-	dto "github.com/perfect-panel/server/internal/module/network/contract"
-	"github.com/perfect-panel/server/internal/repository"
+	"github.com/perfect-panel/backend/internal/config"
+	dto "github.com/perfect-panel/backend/internal/module/network/contract"
+	"github.com/perfect-panel/backend/internal/repository"
 )
 
 // Snapshot is the per-request view of the runtime-mutable node settings.

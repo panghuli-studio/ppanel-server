@@ -7,15 +7,15 @@ package selfsub
 import (
 	"context"
 
-	dto "github.com/perfect-panel/server/internal/module/subscription/contract"
+	dto "github.com/perfect-panel/backend/internal/module/subscription/contract"
 
-	"github.com/perfect-panel/server/internal/module/billing/entity/order"
-	nodeEntity "github.com/perfect-panel/server/internal/module/network/entity/node"
-	trafficEntity "github.com/perfect-panel/server/internal/module/network/entity/traffic"
-	"github.com/perfect-panel/server/internal/module/platform/entity/inbox"
-	"github.com/perfect-panel/server/internal/module/platform/entity/log"
-	"github.com/perfect-panel/server/internal/module/subscription/entity/usersub"
-	"github.com/perfect-panel/server/internal/repository"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	nodeEntity "github.com/perfect-panel/backend/internal/module/network/entity/node"
+	trafficEntity "github.com/perfect-panel/backend/internal/module/network/entity/traffic"
+	"github.com/perfect-panel/backend/internal/module/platform/entity/inbox"
+	"github.com/perfect-panel/backend/internal/module/platform/entity/log"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/usersub"
+	"github.com/perfect-panel/backend/internal/repository"
 )
 
 // Deps declares the subdomain's dependencies; the module facade forwards

@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/perfect-panel/server/internal/repository"
+	"github.com/perfect-panel/backend/internal/repository"
 
-	"github.com/perfect-panel/server/internal/module/billing/entity/order"
-	"github.com/perfect-panel/server/pkg/cache"
-	"github.com/perfect-panel/server/pkg/orm"
-	"github.com/perfect-panel/server/pkg/timeutil"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	"github.com/perfect-panel/backend/pkg/cache"
+	"github.com/perfect-panel/backend/pkg/orm"
+	"github.com/perfect-panel/backend/pkg/timeutil"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -599,8 +599,8 @@ func (m *orderRepo) QueryMonthlyUserCounts(ctx context.Context, date time.Time) 
 }
 
 func (m *orderRepo) QueryDateUserCounts(ctx context.Context, date time.Time) (int64, int64, error) {
-	start := time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, date.Location())
-	nextDay := start.Add(24 * time.Hour)
+	start := appDayStart(date)
+	nextDay := start.AddDate(0, 0, 1)
 
 	var counts order.UserCounts
 

@@ -16,14 +16,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/perfect-panel/server/internal/infra/requestctx"
-	"github.com/perfect-panel/server/internal/infra/taskqueue"
-	"github.com/perfect-panel/server/internal/module/billing/entity/order"
-	"github.com/perfect-panel/server/internal/module/billing/entity/payment"
-	"github.com/perfect-panel/server/internal/module/billing/internal/billingtest"
-	"github.com/perfect-panel/server/internal/module/billing/internal/gateway"
-	"github.com/perfect-panel/server/internal/module/billing/internal/settle"
-	"github.com/perfect-panel/server/pkg/xerr"
+	"github.com/perfect-panel/backend/internal/infra/requestctx"
+	"github.com/perfect-panel/backend/internal/infra/taskqueue"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/payment"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/billingtest"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/gateway"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/settle"
+	"github.com/perfect-panel/backend/pkg/xerr"
 	stripeSDK "github.com/stripe/stripe-go/v81"
 	"github.com/stripe/stripe-go/v81/webhook"
 	"gorm.io/gorm"
@@ -43,6 +43,10 @@ func (r *callbackOrders) FindOneByOrderNo(_ context.Context, orderNo string) (*o
 	}
 	copy := *r.order
 	return &copy, nil
+}
+
+func (*callbackOrders) ReservePaymentCapture(context.Context, string, string) (bool, error) {
+	panic("unexpected outbound capture")
 }
 
 func (r *callbackOrders) MarkOrderPaid(_ context.Context, orderNo, tradeNo string) (bool, error) {
@@ -131,14 +135,18 @@ func TestEPayNotifyRejectsInvalidSignature(t *testing.T) {
 	}
 }
 
-func TestEPayNotifySettlesOnlyAfterSignedAndQueriedDetailsMatch(t *testing.T) {
-	queryURL := epayQueryServer(t, func(w http.ResponseWriter, _ *http.Request) {
+func confirmedEPayMethod(t *testing.T) *payment.Payment {
+	t.Helper()
+	return epayMethod(epayQueryServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"code": 1, "pid": "1001", "trade_no": "trade-1", "out_trade_no": "order-1",
 			"type": "alipay", "money": "10.00", "status": 1,
 		})
-	})
-	method := epayMethod(queryURL)
+	}))
+}
+
+func TestEPayNotifySettlesOnlyAfterSignedAndQueriedDetailsMatch(t *testing.T) {
+	method := confirmedEPayMethod(t)
 	orders := &callbackOrders{order: pendingOrder(method, 1000, "CNY")}
 	queue := &fakeActivationQueue{}
 	svc := NewService(orders, queue, nil)
@@ -157,35 +165,31 @@ func TestEPayNotifySettlesOnlyAfterSignedAndQueriedDetailsMatch(t *testing.T) {
 	}
 }
 
-func TestEPayNotifySettlesWithSignedCallbackWhenQueryUnsupported(t *testing.T) {
-	method := epayMethod(epayQueryServer(t, http.NotFound))
-	orders := &callbackOrders{order: pendingOrder(method, 1000, "CNY")}
-	svc := NewService(orders, &fakeActivationQueue{}, nil)
-
-	if err := svc.Notify(paymentContext(method), gateway.Notification{Params: signedEPayParams()}); err != nil {
-		t.Fatalf("Notify: %v", err)
-	}
-	if orders.markCount != 1 || orders.order.TradeNo != "trade-1" {
-		t.Fatalf("signed fallback callback did not settle order: %+v", orders.order)
-	}
-}
-
-// A gateway whose query only reports a status confirms the payment with it;
-// the fields it omits were verified in the signed callback.
-func TestEPayNotifyAcceptsAPaidStatusOnlyQuery(t *testing.T) {
-	method := epayMethod(epayQueryServer(t, func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/api.php") {
-			http.NotFound(w, r)
-			return
-		}
-		_, _ = w.Write([]byte(`{"code":1,"msg":"ok","data":{"status":"success"}}`))
-	}))
-	orders := &callbackOrders{order: pendingOrder(method, 1000, "CNY")}
-	if err := NewService(orders, &fakeActivationQueue{}, nil).Notify(paymentContext(method), gateway.Notification{Params: signedEPayParams()}); err != nil {
-		t.Fatalf("Notify: %v", err)
-	}
-	if orders.markCount != 1 {
-		t.Fatal("a paid status-only confirmation must settle the order")
+func TestEPayNotifyRequiresTransactionDetails(t *testing.T) {
+	for name, handler := range map[string]http.HandlerFunc{
+		"unavailable": http.NotFound,
+		"status only": func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, "/api.php") {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write([]byte(`{"code":1,"msg":"ok","data":{"status":"success"}}`))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			method := epayMethod(epayQueryServer(t, handler))
+			for _, status := range []uint8{order.StatusPending, order.StatusClosed} {
+				o := pendingOrder(method, 1000, "CNY")
+				o.Status = status
+				orders, queue, logs := &callbackOrders{order: o}, &fakeActivationQueue{}, &memoryLog{}
+				svc := NewService(orders, queue, nil, WithUnmatchedPaymentLog(logs))
+				err := svc.Notify(paymentContext(method), gateway.Notification{Params: signedEPayParams()})
+				if !errors.Is(err, gateway.ErrUnconfirmed) || o.Status != status || o.TradeNo != "" ||
+					orders.markCount != 0 || len(queue.enqueued) != 0 || len(logs.rows) != 0 {
+					t.Fatalf("status %d: err=%v, order=%+v, marks=%d, jobs=%d, unmatched=%d", status, err, o, orders.markCount, len(queue.enqueued), len(logs.rows))
+				}
+			}
+		})
 	}
 }
 

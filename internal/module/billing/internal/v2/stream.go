@@ -9,9 +9,10 @@ import (
 	"strconv"
 	"time"
 
-	dto "github.com/perfect-panel/server/internal/module/billing/contract"
-	"github.com/perfect-panel/server/internal/module/billing/entity/order"
-	"github.com/perfect-panel/server/pkg/logger"
+	"github.com/perfect-panel/backend/internal/infra/rediskeys"
+	dto "github.com/perfect-panel/backend/internal/module/billing/contract"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	"github.com/perfect-panel/backend/pkg/logger"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -257,6 +258,7 @@ func (e *eventStream) replay(ctx context.Context) error {
 // publisher broadcasts on.
 type RedisBroker struct {
 	Client *redis.Client
+	Prefix rediskeys.Prefix
 }
 
 // Subscribe confirms the subscription before returning it, so a stream
@@ -265,33 +267,35 @@ func (b RedisBroker) Subscribe(ctx context.Context, orderNo string) (Subscriptio
 	if b.Client == nil {
 		return nil, errors.New("redis is not configured")
 	}
-	pubsub := b.Client.Subscribe(ctx, order.EventChannel(orderNo))
+	pubsub := b.Client.Subscribe(ctx, b.Prefix.Key(order.EventChannel(orderNo)))
 	confirmCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if _, err := pubsub.Receive(confirmCtx); err != nil {
 		_ = pubsub.Close()
 		return nil, err
 	}
-	subscription := &redisSubscription{pubsub: pubsub, wake: make(chan struct{})}
-	go subscription.forward(pubsub.Channel())
-	return subscription, nil
+	return &redisSubscription{pubsub: pubsub, wake: redisWakeups(pubsub.Channel())}, nil
 }
 
 type redisSubscription struct {
 	pubsub *redis.PubSub
-	wake   chan struct{}
+	wake   <-chan struct{}
 }
 
-// forward turns published messages into wake-ups and closes the wake
-// channel once the Redis channel closes, which Close causes.
-func (s *redisSubscription) forward(messages <-chan *redis.Message) {
-	defer close(s.wake)
-	for range messages {
-		select {
-		case s.wake <- struct{}{}:
-		default: // a wake-up is already pending; the replay reads every event.
+// redisWakeups keeps one replay pending while the stream is busy. Each
+// replay reads all durable events since the stream's cursor.
+func redisWakeups(messages <-chan *redis.Message) <-chan struct{} {
+	wake := make(chan struct{}, 1)
+	go func() {
+		defer close(wake)
+		for range messages {
+			select {
+			case wake <- struct{}{}:
+			default:
+			}
 		}
-	}
+	}()
+	return wake
 }
 
 func (s *redisSubscription) Wake() <-chan struct{} { return s.wake }

@@ -3,12 +3,12 @@ package serverapi
 import (
 	"context"
 
-	"github.com/perfect-panel/server/internal/infra/nodeversion"
-	dto "github.com/perfect-panel/server/internal/module/network/contract"
-	"github.com/perfect-panel/server/internal/module/network/entity/node"
-	"github.com/perfect-panel/server/internal/module/network/internal/nodeconfig"
-	"github.com/perfect-panel/server/internal/module/network/internal/protocolmap"
-	"github.com/perfect-panel/server/pkg/logger"
+	"github.com/perfect-panel/backend/internal/infra/nodeversion"
+	dto "github.com/perfect-panel/backend/internal/module/network/contract"
+	"github.com/perfect-panel/backend/internal/module/network/entity/node"
+	"github.com/perfect-panel/backend/internal/module/network/internal/nodeconfig"
+	"github.com/perfect-panel/backend/internal/module/network/internal/protocolmap"
+	"github.com/perfect-panel/backend/pkg/logger"
 )
 
 // QueryServerProtocolConfig returns the configuration a node pulls for its
@@ -22,6 +22,12 @@ func (s *Service) QueryServerProtocolConfig(ctx context.Context, req *dto.QueryS
 		return nil, err
 	}
 
+	if data.ListenerMode && !req.ListenerCapable {
+		return nil, node.ErrListenerConflict
+	}
+	if req.ListenerID != "" && (req.ConfigRevision != data.ListenerRevision || !data.ListenerMode) {
+		return nil, node.ErrListenerConflict
+	}
 	dst, err := data.UnmarshalProtocols()
 	if err != nil {
 		log.Errorf("[QueryServerProtocolConfig] UnmarshalProtocols Error: %s", err.Error())
@@ -33,9 +39,9 @@ func (s *Service) QueryServerProtocolConfig(ctx context.Context, req *dto.QueryS
 	}
 
 	// Only the enabled protocols are distributed to the node.
-	var enabledProtocols []dto.Protocol
+	enabledProtocols := make([]dto.Protocol, 0, len(protocols))
 	for _, p := range protocols {
-		if p.Enable {
+		if p.Enable && (req.ListenerID == "" || p.ListenerID == req.ListenerID) {
 			enabledProtocols = append(enabledProtocols, p)
 		}
 	}
@@ -44,7 +50,7 @@ func (s *Service) QueryServerProtocolConfig(ctx context.Context, req *dto.QueryS
 	if len(req.Protocols) > 0 {
 		// A requested name matches in its stored form; one that does not
 		// normalize is compared as given.
-		var filtered []dto.Protocol
+		filtered := make([]dto.Protocol, 0, len(protocols))
 		protocolSet := make(map[string]struct{})
 		for _, p := range req.Protocols {
 			protocol, err := node.NormalizeProtocolForStorage(node.Protocol{Type: p})
@@ -76,7 +82,16 @@ func (s *Service) QueryServerProtocolConfig(ctx context.Context, req *dto.QueryS
 		}
 	}
 
+	revision, rollback := data.ListenerRevision, int64(0)
+	if !data.ListenerMode {
+		rollback, revision = revision, 0
+		for i := range protocols {
+			protocols[i].ListenerID = ""
+			protocols[i].CertificateSlot = ""
+		}
+	}
 	return &dto.QueryServerConfigResponse{
+		ListenerRevision: revision, RollbackRevision: rollback,
 		TrafficReportThreshold: settings.TrafficReportThreshold,
 		PushInterval:           settings.NodePushInterval,
 		PullInterval:           settings.NodePullInterval,

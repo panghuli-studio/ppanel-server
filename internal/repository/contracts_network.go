@@ -4,18 +4,21 @@ import (
 	"context"
 	"time"
 
-	"github.com/perfect-panel/server/internal/module/network/entity/node"
-	"github.com/perfect-panel/server/internal/module/network/entity/traffic"
+	"github.com/perfect-panel/backend/internal/module/network/entity/node"
+	"github.com/perfect-panel/backend/internal/module/network/entity/traffic"
 )
 
 // NodeRepo manages the servers, their nodes and per-server configuration
 // overrides, together with the cached node status and online users.
 type NodeRepo interface {
+	ListenerAccount(context.Context, int64, string, int64) (*node.ListenerAccount, error)
+	RememberListenerGrants(context.Context, []node.ListenerGrant) error
+	ListenerOwners(context.Context, int64, string, int64, []int64) (map[int64]int64, error)
 	// server
 	InsertServer(ctx context.Context, data *node.Server) error
 	FindOneServer(ctx context.Context, id int64) (*node.Server, error)
 	UpdateServer(ctx context.Context, data *node.Server) error
-	UpdateServerProtocolsIfCurrent(ctx context.Context, id int64, current, updated string) (bool, error)
+	UpdateServerProtocolsIfCurrent(ctx context.Context, id, revision int64, current, updated string) (bool, error)
 	BatchUpdateServerLastReportedAt(ctx context.Context, reports map[int64]time.Time) error
 	DeleteServer(ctx context.Context, id int64) error
 	FindServerConfigOverride(ctx context.Context, serverId int64) (*node.ServerConfigOverride, error)

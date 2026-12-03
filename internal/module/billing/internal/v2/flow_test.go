@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	dto "github.com/perfect-panel/server/internal/module/billing/contract"
-	"github.com/perfect-panel/server/internal/module/billing/entity/order"
-	"github.com/perfect-panel/server/internal/module/billing/internal/billingtest"
-	"github.com/perfect-panel/server/internal/module/billing/internal/gateway"
-	"github.com/perfect-panel/server/internal/module/billing/internal/portal"
-	"github.com/perfect-panel/server/internal/module/billing/internal/settle"
-	"github.com/perfect-panel/server/pkg/xerr"
+	dto "github.com/perfect-panel/backend/internal/module/billing/contract"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/billingtest"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/gateway"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/portal"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/settle"
+	"github.com/perfect-panel/backend/pkg/xerr"
 	"gorm.io/gorm"
 )
 
@@ -189,6 +189,14 @@ func (c competingClaim) UpdatePaymentExpectation(ctx context.Context, orderNo st
 func (c competingClaim) SetPaymentTradeNoIfEmpty(ctx context.Context, orderNo, tradeNo string) (bool, error) {
 	c.claim(orderNo)
 	return c.orders.SetPaymentTradeNoIfEmpty(ctx, orderNo, tradeNo)
+}
+
+func (c competingClaim) BeginPaymentSession(ctx context.Context, orderNo string) (bool, error) {
+	return c.orders.BeginPaymentSession(ctx, orderNo)
+}
+
+func (c competingClaim) CompletePaymentSession(ctx context.Context, orderNo, tradeNo, session string) (bool, error) {
+	return c.orders.CompletePaymentSession(ctx, orderNo, tradeNo, session)
 }
 
 func (c competingClaim) UpdateOrderStatusFrom(ctx context.Context, orderNo string, from, status uint8) (bool, error) {

@@ -13,11 +13,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/perfect-panel/server/internal/repository"
+	"github.com/perfect-panel/backend/internal/repository"
 
-	"github.com/perfect-panel/server/internal/module/network/entity/node"
-	"github.com/perfect-panel/server/pkg/orm"
-	"github.com/perfect-panel/server/pkg/timeutil"
+	"github.com/perfect-panel/backend/internal/infra/rediskeys"
+	"github.com/perfect-panel/backend/internal/module/network/entity/node"
+	"github.com/perfect-panel/backend/internal/module/network/internal/onlinecache"
+	"github.com/perfect-panel/backend/pkg/orm"
+	"github.com/perfect-panel/backend/pkg/timeutil"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -31,8 +33,7 @@ type nodeRepo struct {
 	cacheRetrier *ServerCacheInvalidationRetrier
 }
 
-var (
-	setServerCacheIfGenerationScript = redis.NewScript(`
+var setServerCacheIfGenerationScript = redis.NewScript(`
 local current = redis.call('GET', KEYS[1])
 if not current then current = '0' end
 if current ~= ARGV[1] then return 0 end
@@ -41,15 +42,23 @@ redis.call('SADD', KEYS[3], KEYS[2])
 redis.call('PEXPIRE', KEYS[3], ARGV[3])
 return 1
 `)
-	clearServerCacheScript = redis.NewScript(`
+
+// KEYS are the generation, the index, the legacy user list, then the keys
+// discovered by SMEMBERS or SCAN. A fill registering a new variant between
+// discovery and EVAL forces a retry before any mutation. Refreshing the same
+// variant can proceed without a retry because its key is already declared.
+const clearServerCacheLua = `
+local declared = {}
+for i = 3, #KEYS do declared[KEYS[i]] = true end
+local missing = {}
+for _, member in ipairs(redis.call('SMEMBERS', KEYS[2])) do
+  if not declared[member] then table.insert(missing, member) end
+end
+if #missing > 0 then return missing end
 redis.call('INCR', KEYS[1])
-local keys = redis.call('SMEMBERS', KEYS[2])
-for _, key in ipairs(keys) do redis.call('DEL', key) end
-redis.call('DEL', KEYS[2])
-for _, key in ipairs(ARGV) do redis.call('DEL', key) end
-return #keys
-`)
-)
+for i = 2, #KEYS do redis.call('DEL', KEYS[i]) end
+return {}
+`
 
 // NewNodeRepo builds the module-owned implementation.
 func NewNodeRepo(db *gorm.DB, cache *redis.Client, retriers ...*ServerCacheInvalidationRetrier) repository.NodeRepo {
@@ -104,8 +113,12 @@ func (m *nodeRepo) ClearNodeUserListCaches(ctx context.Context, nodeIDs []int64,
 }
 
 func (m *nodeRepo) InsertServer(ctx context.Context, data *node.Server) error {
-	db := m.DB
-	return db.WithContext(ctx).Create(data).Error
+	return m.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(data).Error; err != nil {
+			return err
+		}
+		return syncListeners(tx, data, nil)
+	})
 }
 
 func (m *nodeRepo) FindOneServer(ctx context.Context, id int64) (*node.Server, error) {
@@ -118,25 +131,34 @@ func (m *nodeRepo) FindOneServer(ctx context.Context, id int64) (*node.Server, e
 // writes. last_reported_at is the nodes' heartbeat: a whole-row save wrote
 // back the value read at the start of the request over a heartbeat that
 // landed meanwhile.
-var serverAdminColumns = []string{"name", "country", "city", "address", "sort", "protocols"}
+var serverAdminColumns = []string{"listener_mode", "listener_revision", "name", "country", "city", "address", "sort", "protocols"}
 
 // UpdateServer stores an administrator's changes to the server: its
 // settings columns, zero values included, and updated_at.
 func (m *nodeRepo) UpdateServer(ctx context.Context, data *node.Server) error {
-	if _, err := m.FindOneServer(ctx, data.Id); err != nil {
-		return err
-	}
-	return m.DB.WithContext(ctx).Model(data).Select(serverAdminColumns).Updates(data).Error
+	return m.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		old, err := lockServer(tx, data.Id)
+		if err != nil {
+			return err
+		}
+		if old.ListenerRevision != max(0, data.ListenerRevision-1) || (data.ExpectedProtocols != nil && old.Protocols != *data.ExpectedProtocols) {
+			return node.ErrListenerConflict
+		}
+		if err := syncListeners(tx, data, old); err != nil {
+			return err
+		}
+		return tx.Model(data).Select(serverAdminColumns).Updates(data).Error
+	})
 }
 
 // UpdateServerProtocolsIfCurrent persists node-reported protocol metadata
 // without running the full-row server update hooks. The compare-and-swap guard
 // prevents a heartbeat based on stale data from overwriting a concurrent admin
 // configuration change.
-func (m *nodeRepo) UpdateServerProtocolsIfCurrent(ctx context.Context, id int64, current, updated string) (bool, error) {
+func (m *nodeRepo) UpdateServerProtocolsIfCurrent(ctx context.Context, id, revision int64, current, updated string) (bool, error) {
 	db := m.DB
 	result := db.WithContext(ctx).Model(&node.Server{}).
-		Where("id = ? AND protocols = ?", id, current).
+		Where("id = ? AND listener_revision = ? AND protocols = ?", id, revision, current).
 		UpdateColumns(map[string]any{
 			"protocols":  updated,
 			"updated_at": timeutil.Now(),
@@ -232,8 +254,16 @@ func (m *nodeRepo) DeleteServerConfigOverride(ctx context.Context, serverId int6
 }
 
 func (m *nodeRepo) InsertNode(ctx context.Context, data *node.Node) error {
-	db := m.DB
-	return db.WithContext(ctx).Create(data).Error
+	return m.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		server, err := lockServer(tx, data.ServerId)
+		if err != nil {
+			return err
+		}
+		if err := validateBinding(server, data); err != nil {
+			return err
+		}
+		return tx.Create(data).Error
+	})
 }
 
 func (m *nodeRepo) FindOneNode(ctx context.Context, id int64) (*node.Node, error) {
@@ -243,16 +273,51 @@ func (m *nodeRepo) FindOneNode(ctx context.Context, id int64) (*node.Node, error
 }
 
 // nodeAdminColumns are the node columns an administrator's update writes.
-var nodeAdminColumns = []string{"name", "tags", "port", "address", "server_id", "protocol", "enabled", "sort"}
+var nodeAdminColumns = []string{"listener_id", "name", "tags", "port", "address", "server_id", "protocol", "enabled", "sort"}
 
 // UpdateNode stores an administrator's changes to the node: its settings
 // columns, zero values included, and updated_at; the loaded Server
 // association, if any, is left alone.
 func (m *nodeRepo) UpdateNode(ctx context.Context, data *node.Node) error {
-	if _, err := m.FindOneNode(ctx, data.Id); err != nil {
-		return err
-	}
-	return m.DB.WithContext(ctx).Model(data).Select(nodeAdminColumns).Updates(data).Error
+	return m.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current node.Node
+		if err := tx.Select("id", "server_id").First(&current, data.Id).Error; err != nil {
+			return err
+		}
+		if data.ExpectedServerID != nil && *data.ExpectedServerID != current.ServerId {
+			return node.ErrListenerConflict
+		}
+		var locked []node.Server
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", []int64{current.ServerId, data.ServerId}).Order("id").Find(&locked).Error; err != nil {
+			return err
+		}
+		var server *node.Server
+		for i := range locked {
+			if locked[i].Id == data.ServerId {
+				server = &locked[i]
+			}
+		}
+		if server == nil {
+			return gorm.ErrRecordNotFound
+		}
+		// A move that won the race before these locks must be re-read by the caller.
+		var check node.Node
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "server_id").First(&check, data.Id).Error; err != nil {
+			return err
+		}
+		if check.ServerId != current.ServerId {
+			return node.ErrListenerConflict
+		}
+		if err := validateBinding(server, data); err != nil {
+			return err
+		}
+		res := tx.Model(data).Select(nodeAdminColumns).Updates(data)
+		if res.Error == nil && res.RowsAffected == 0 {
+			var n node.Node
+			return tx.First(&n, data.Id).Error
+		}
+		return res.Error
+	})
 }
 
 func (m *nodeRepo) DeleteNode(ctx context.Context, id int64) error {
@@ -290,6 +355,30 @@ func (m *nodeRepo) StatusCache(ctx context.Context, serverId int64) (node.Status
 // the protocol, with their IPs.
 func (m *nodeRepo) OnlineUserSubscribe(ctx context.Context, serverId int64, protocol string) (node.OnlineUserSubscribe, error) {
 	key := fmt.Sprintf(node.OnlineUserCacheKeyWithSubscribe, serverId, protocol)
+	now, err := m.Cache.Time(ctx).Result()
+	if err != nil {
+		return nil, err
+	}
+	// ZRANGE BYSCORE requires Redis 6.2; preserve the supported Redis 6.0 baseline.
+	devices, err := m.Cache.Do(ctx, "ZRANGEBYSCORE", key+":devices", "("+strconv.FormatInt(now.Unix(), 10), "+inf").StringSlice()
+	if err != nil {
+		return nil, err
+	}
+	if exists, err := m.Cache.Exists(ctx, key+":devices").Result(); err != nil {
+		return nil, err
+	} else if exists != 0 {
+		result := make(node.OnlineUserSubscribe)
+		for _, device := range devices {
+			id, ip, ok := strings.Cut(device, ":")
+			sid, err := strconv.ParseInt(id, 10, 64)
+			if !ok || err != nil {
+				return nil, fmt.Errorf("invalid online device record")
+			}
+			result[sid] = append(result[sid], ip)
+		}
+		return result, nil
+	}
+	// Retain reads of pre-upgrade reports during a rolling deployment.
 	result, err := m.Cache.Get(ctx, key).Result()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
@@ -313,7 +402,18 @@ func (m *nodeRepo) UpdateOnlineUserSubscribe(ctx context.Context, serverId int64
 	if err != nil {
 		return err
 	}
-	return m.Cache.Set(ctx, key, data, node.Expiry).Err()
+	pipe := m.Cache.Pipeline()
+	pipe.Set(ctx, key, data, node.Expiry)
+	deviceKey := key + ":devices"
+	args := []any{int64(node.Expiry.Seconds())}
+	for sid, ips := range subscribe {
+		for _, ip := range ips {
+			args = append(args, fmt.Sprintf("%d:%s", sid, ip))
+		}
+	}
+	onlinecache.RenewScript.Eval(ctx, pipe, []string{deviceKey}, args...)
+	_, err = pipe.Exec(ctx)
+	return err
 }
 
 // OnlineUserSubscribeGlobal counts the subscriptions online on any server,
@@ -383,12 +483,14 @@ func (m *nodeRepo) QueryServerSorts(ctx context.Context) ([]node.SortItem, error
 }
 
 func (m *nodeRepo) UpdateServerSort(ctx context.Context, id int64, sort int64) error {
-	server, err := m.FindOneServer(ctx, id)
-	if err != nil {
-		return err
-	}
-	server.Sort = int(sort)
-	return m.UpdateServer(ctx, server)
+	return m.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		server, err := lockServer(tx, id)
+		if err != nil {
+			return err
+		}
+		server.Sort = int(sort)
+		return tx.Model(server).Select("sort").Updates(server).Error
+	})
 }
 
 // UpdateServerTargetVersion 只改 target_version 这一列。
@@ -430,8 +532,11 @@ func (m *nodeRepo) nodeListQuery(ctx context.Context, params *node.FilterNodePar
 	if len(params.Tag) > 0 {
 		query = query.Scopes(nodeInSet("tags", params.Tag))
 	}
+	if params.ListenerID != "" {
+		query = query.Where("listener_id = ?", params.ListenerID)
+	}
 	if params.Protocol != "" {
-		query = query.Where("protocol = ?", params.Protocol)
+		query = query.Where("protocol IN ?", node.ProtocolNames(params.Protocol))
 	}
 
 	if params.Enabled != nil {
@@ -497,12 +602,14 @@ func (m *nodeRepo) QueryNodeSorts(ctx context.Context) ([]node.SortItem, error) 
 }
 
 func (m *nodeRepo) UpdateNodeSort(ctx context.Context, id int64, sort int64) error {
-	n, err := m.FindOneNode(ctx, id)
-	if err != nil {
-		return err
-	}
-	n.Sort = int(sort)
-	return m.UpdateNode(ctx, n)
+	return m.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var n node.Node
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&n, id).Error; err != nil {
+			return err
+		}
+		n.Sort = int(sort)
+		return tx.Model(&n).Select("sort").Updates(&n).Error
+	})
 }
 
 func (m *nodeRepo) QueryNodeTags(ctx context.Context) ([]string, error) {
@@ -584,42 +691,48 @@ func (m *nodeRepo) ClearServerCache(ctx context.Context, serverId int64) error {
 }
 
 func clearServerCache(ctx context.Context, client *redis.Client, serverId int64) error {
+	generationKey := fmt.Sprintf(node.ServerCacheGenerationKey, serverId)
 	indexKey := fmt.Sprintf(node.ServerCacheIndexKey, serverId)
-	cacheKeys, err := client.SMembers(ctx, indexKey).Result()
+	legacyKey := fmt.Sprintf("%s%d", node.ServerUserListCacheKey, serverId)
+	keys, err := discoverServerCacheKeys(ctx, client, serverId, indexKey)
 	if err != nil {
 		return err
 	}
-	// Entries created before the exact-key index was introduced are short-lived
-	// (five minutes). Scan only when no index exists, preserving immediate
-	// invalidation during a rolling upgrade without penalizing steady state.
-	if len(cacheKeys) == 0 {
-		patterns := []string{
-			fmt.Sprintf("%s%d:*", node.ServerUserListCacheKey, serverId),
-			fmt.Sprintf("%s%d:*", node.ServerConfigCacheKey, serverId),
+	args := []any{"eval", clearServerCacheLua, 0, generationKey, indexKey, legacyKey}
+	for ctx.Err() == nil {
+		// Retain legacy keys from SCAN when a concurrent fill adds index members.
+		for _, key := range keys {
+			args = append(args, rediskeys.PhysicalKey(key))
 		}
-		for _, pattern := range patterns {
-			var cursor uint64
-			for {
-				keys, newCursor, err := client.Scan(ctx, cursor, pattern, 100).Result()
-				if err != nil {
-					return err
-				}
-				if len(keys) > 0 {
-					cacheKeys = append(cacheKeys, keys...)
-				}
-				cursor = newCursor
-				if cursor == 0 {
-					break
-				}
+		args[2] = len(args) - 3
+		keys, err = client.Do(ctx, args...).StringSlice()
+		if err != nil || len(keys) == 0 {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+func discoverServerCacheKeys(ctx context.Context, client *redis.Client, serverId int64, indexKey string) ([]string, error) {
+	keys, err := client.SMembers(ctx, indexKey).Result()
+	if err != nil || len(keys) != 0 {
+		return keys, err
+	}
+	// Old deployments wrote five-minute cache entries without an index.
+	for _, prefix := range []string{node.ServerUserListCacheKey, node.ServerConfigCacheKey} {
+		pattern := fmt.Sprintf("%s%d:*", prefix, serverId)
+		var cursor uint64
+		for {
+			page, next, err := client.Scan(ctx, cursor, pattern, 100).Result()
+			if err != nil {
+				return nil, err
+			}
+			keys = append(keys, page...)
+			cursor = next
+			if cursor == 0 {
+				break
 			}
 		}
 	}
-	cacheKeys = append(cacheKeys, fmt.Sprintf("%s%d", node.ServerUserListCacheKey, serverId))
-	args := make([]any, len(cacheKeys))
-	for i, key := range cacheKeys {
-		args[i] = key
-	}
-	_, err = clearServerCacheScript.Run(ctx, client,
-		[]string{fmt.Sprintf(node.ServerCacheGenerationKey, serverId), indexKey}, args...).Result()
-	return err
+	return keys, nil
 }

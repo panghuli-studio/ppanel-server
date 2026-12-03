@@ -31,17 +31,18 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/mysql"
 	_ "github.com/golang-migrate/migrate/v4/database/pgx/v5"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
-	"github.com/perfect-panel/server/pkg/logger"
-	"github.com/perfect-panel/server/pkg/orm"
+	"github.com/perfect-panel/backend/pkg/logger"
+	"github.com/perfect-panel/backend/pkg/orm"
 )
 
-//go:embed database/mysql/*.sql database/postgres/*.sql
+//go:embed database/mysql/*.sql database/postgres/*.sql fork_migrations/mysql/*.sql fork_migrations/postgres/*.sql
 var sqlFiles embed.FS
 
 // NoChange is the error Up returns when the schema is already current.
@@ -61,11 +62,28 @@ func Up(driver, dsn string) error {
 	if err != nil {
 		return err
 	}
-	if err := repairLegacyForkVersion(client, dbLegacyRepair{driver: driver, dsn: dsn}); err != nil {
-		sourceErr, databaseErr := client.Close()
-		return errors.Join(err, sourceErr, databaseErr)
+	repair := dbLegacyRepair{driver: driver, dsn: dsn}
+	repairErr := repairLegacyForkVersion(client, repair)
+	if repairErr == nil {
+		repairErr = repairLegacyForkPaymentSession(client, repair)
 	}
-	return upAndClose(client)
+	if repairErr != nil {
+		sourceErr, databaseErr := client.Close()
+		return errors.Join(repairErr, sourceErr, databaseErr)
+	}
+	upstreamErr := upAndClose(client)
+	if upstreamErr != nil && !errors.Is(upstreamErr, NoChange) {
+		return upstreamErr
+	}
+	fork, err := newMigrationClient(driver, dsn, "fork_migrations", "schema_migrations_fork")
+	if err != nil {
+		return err
+	}
+	forkErr := upAndClose(fork)
+	if errors.Is(forkErr, NoChange) && upstreamErr == nil {
+		return nil
+	}
+	return forkErr
 }
 
 type migrationRunner interface {
@@ -91,18 +109,32 @@ func upAndClose(client migrationRunner) error {
 // Migrate opens a migration client for the dialect's embedded migrations. It
 // connects to the database, so an unreachable database is reported here.
 func Migrate(driver, dsn string) (*migrate.Migrate, error) {
+	return newMigrationClient(driver, dsn, "database", "")
+}
+
+func newMigrationClient(driver, dsn, sourceRoot, migrationsTable string) (*migrate.Migrate, error) {
 	driver = orm.NormalizeDriver(driver)
-	sourcePath := "database/mysql"
+	sourcePath := sourceRoot + "/mysql"
 	var databaseURL string
 	switch driver {
 	case orm.DriverMySQL:
 		databaseURL = ensureScheme(orm.DriverMySQL, dsn)
 	case orm.DriverPostgres:
-		sourcePath = "database/postgres"
+		sourcePath = sourceRoot + "/postgres"
 		databaseURL = postgresMigrationURL(dsn)
 	default:
 		logger.Errorf("[Migrate] unsupported database driver: %s", driver)
 		return nil, fmt.Errorf("unsupported database driver: %s", driver)
+	}
+	if migrationsTable != "" {
+		base, rawQuery, _ := strings.Cut(databaseURL, "?")
+		query, err := url.ParseQuery(rawQuery)
+		if err != nil {
+			return nil, fmt.Errorf("parse migration options: %w", err)
+		}
+		query.Set("x-migrations-table", migrationsTable)
+		query.Del("x-migrations-table-quoted")
+		databaseURL = base + "?" + query.Encode()
 	}
 	d, err := iofs.New(sqlFiles, sourcePath)
 	if err != nil {

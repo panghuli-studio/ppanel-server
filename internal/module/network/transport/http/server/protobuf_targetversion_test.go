@@ -3,8 +3,8 @@ package server
 import (
 	"testing"
 
-	serverv1 "github.com/perfect-panel/server/api/server/v1"
-	dto "github.com/perfect-panel/server/internal/module/network/contract"
+	serverv1 "github.com/perfect-panel/backend/api/server/v1"
+	dto "github.com/perfect-panel/backend/internal/module/network/contract"
 )
 
 // 节点拉配置时【无条件】发 Accept: application/protobuf

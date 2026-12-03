@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/golang-migrate/migrate/v4"
-	"github.com/perfect-panel/server/pkg/logger"
-	"github.com/perfect-panel/server/pkg/orm"
+	"github.com/perfect-panel/backend/pkg/logger"
+	"github.com/perfect-panel/backend/pkg/orm"
 	"gorm.io/gorm"
 )
 
@@ -20,12 +20,59 @@ import (
 // 判据：版本 ≥ 3000、不 dirty、且没有 subscription_entitlement 表（上游正常跑过
 // 03000 的库一定有它）。命中就直接执行上游 03000 的 up 脚本，版本号不动：
 // 3001 往后的迁移都不碰这几张表，补在它们之后执行没有区别；库若停在 3000，
-// 随后的 Up 照常跑到最新，03024 对已有的 target_version 列是空操作。
+// 随后的 Up 照常跑到最新；target_version 现在由独立的 fork 迁移表管理。
 const (
 	legacyForkVersion = 3000
 	entitlementTable  = "subscription_entitlement"
 	entitlementScript = "03000_subscription_entitlements.up.sql"
 )
+
+const legacyForkPaymentVersion = 3024
+
+type legacyPaymentRepair interface {
+	HasPaymentSession() (bool, error)
+	ApplyPaymentSession() error
+}
+
+func repairLegacyForkPaymentSession(client legacyVersionReader, repair legacyPaymentRepair) error {
+	version, dirty, err := client.Version()
+	if errors.Is(err, migrate.ErrNilVersion) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read migration version: %w", err)
+	}
+	if version < legacyForkPaymentVersion || dirty {
+		return nil
+	}
+	present, err := repair.HasPaymentSession()
+	if err != nil {
+		return fmt.Errorf("probe payment_session: %w", err)
+	}
+	if present {
+		return nil
+	}
+	if err := repair.ApplyPaymentSession(); err != nil {
+		return fmt.Errorf("apply upstream payment_session migration: %w", err)
+	}
+	return nil
+}
+
+func (r dbLegacyRepair) HasPaymentSession() (present bool, err error) {
+	err = r.withDB(func(db *gorm.DB) error {
+		present = db.Migrator().HasColumn("order", "payment_session")
+		return nil
+	})
+	return present, err
+}
+
+func (r dbLegacyRepair) ApplyPaymentSession() error {
+	script, err := sqlFiles.ReadFile(r.sourcePath() + "/03024_order_payment_session.up.sql")
+	if err != nil {
+		return err
+	}
+	return r.withDB(func(db *gorm.DB) error { return db.Exec(string(script)).Error })
+}
 
 // legacyVersionReader is the part of a migration client the repair reads.
 type legacyVersionReader interface {

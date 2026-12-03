@@ -6,14 +6,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/perfect-panel/server/internal/module/identity/entity/user"
-	"github.com/perfect-panel/server/internal/module/network/entity/node"
-	dto "github.com/perfect-panel/server/internal/module/subscription/contract"
-	"github.com/perfect-panel/server/internal/module/subscription/entity/subscribe"
-	"github.com/perfect-panel/server/internal/module/subscription/entity/usersub"
-	"github.com/perfect-panel/server/pkg/logger"
-	"github.com/perfect-panel/server/pkg/timeutil"
-	"github.com/perfect-panel/server/pkg/xerr"
+	"github.com/perfect-panel/backend/internal/module/identity/entity/user"
+	"github.com/perfect-panel/backend/internal/module/network/entity/node"
+	dto "github.com/perfect-panel/backend/internal/module/subscription/contract"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/subscribe"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/usersub"
+	"github.com/perfect-panel/backend/pkg/logger"
+	"github.com/perfect-panel/backend/pkg/timeutil"
+	"github.com/perfect-panel/backend/pkg/xerr"
 	"gorm.io/gorm"
 )
 
@@ -123,10 +123,18 @@ func (s *Service) subscriptionNodes(ctx context.Context, userSub *usersub.Subscr
 		if n.Server == nil {
 			continue
 		}
+		credential := userSub.UUID
+		if strings.EqualFold(strings.TrimSpace(n.Protocol), "nowhere") {
+			var err error
+			credential, err = node.NowhereSharedKey(credential)
+			if err != nil {
+				return nil, xerr.Wrapf(err, xerr.ERROR, "invalid Nowhere credential for subscription %d", userSub.Id)
+			}
+		}
 		infos = append(infos, &dto.UserSubscribeNodeInfo{
 			Id:        n.Id,
 			Name:      n.Name,
-			Uuid:      userSub.UUID,
+			Uuid:      credential,
 			Protocol:  n.Protocol,
 			Port:      n.Port,
 			Address:   n.Address,

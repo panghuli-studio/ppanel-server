@@ -16,7 +16,7 @@ import (
 
 	pancake "github.com/waffo-com/waffo-pancake-sdk-go"
 
-	"github.com/perfect-panel/server/internal/module/billing/internal/payment"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/payment"
 )
 
 // EventOrderCompleted is the only event that settles a PPanel order: the

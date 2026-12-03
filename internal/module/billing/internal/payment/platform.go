@@ -4,7 +4,7 @@
 package payment
 
 import (
-	"github.com/perfect-panel/server/internal/infra/integration"
+	"github.com/perfect-panel/backend/internal/infra/integration"
 )
 
 type Platform int
@@ -16,6 +16,8 @@ const (
 	Balance
 	Cryptomus
 	Waffo
+	GMPay
+	PayPal
 	UNSUPPORTED Platform = -1
 )
 
@@ -26,6 +28,8 @@ var platformNames = map[string]Platform{
 	"balance":     Balance,
 	"Cryptomus":   Cryptomus,
 	"Waffo":       Waffo,
+	"GMPay":       GMPay,
+	"PayPal":      PayPal,
 	"unsupported": UNSUPPORTED,
 }
 
@@ -50,7 +54,7 @@ func ParsePlatform(s string) Platform {
 // an internal checkout method rather than an administrator-configurable
 // gateway.
 func SupportedPlatformNames() []string {
-	return []string{Stripe.String(), AlipayF2F.String(), EPay.String(), Balance.String(), Cryptomus.String(), Waffo.String()}
+	return []string{Stripe.String(), AlipayF2F.String(), EPay.String(), Balance.String(), Cryptomus.String(), Waffo.String(), GMPay.String(), PayPal.String()}
 }
 
 func GetSupportedPlatforms() []integration.Info {
@@ -80,10 +84,34 @@ func GetSupportedPlatforms() []integration.Info {
 			Platform:    EPay.String(),
 			PlatformURL: "",
 			PlatformFieldDescription: map[string]string{
-				"pid":  "PID",
-				"url":  "URL",
-				"key":  "Key",
-				"type": "Type",
+				"pid":           "Merchant ID",
+				"url":           "Gateway URL",
+				"key":           "V1 merchant key",
+				"type":          "Payment type (empty for page cashier)",
+				"version":       "Protocol: v1 (default) or v2",
+				"checkout_mode": "Checkout: page (default) or api",
+				"private_key":   "V2 merchant RSA private key",
+				"public_key":    "V2 platform RSA public key",
+			},
+		},
+		{
+			Platform:    PayPal.String(),
+			PlatformURL: "https://developer.paypal.com/",
+			PlatformFieldDescription: map[string]string{
+				"client_id":     "REST app client ID",
+				"client_secret": "REST app secret",
+				"webhook_id":    "Webhook ID from the same app and environment",
+				"environment":   "live (default) or sandbox",
+				"locale":        "Optional checkout language, e.g. zh-CN or en-US",
+			},
+		},
+		{
+			Platform:    GMPay.String(),
+			PlatformURL: "https://github.com/GMWalletApp/epusdt",
+			PlatformFieldDescription: map[string]string{
+				"url":        "HTTPS base URL of the GMPay gateway",
+				"pid":        "Merchant PID",
+				"secret_key": "Merchant key",
 			},
 		},
 		{

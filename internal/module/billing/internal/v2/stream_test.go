@@ -7,12 +7,18 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"github.com/perfect-panel/server/internal/auth/token"
-	dto "github.com/perfect-panel/server/internal/module/billing/contract"
-	"github.com/perfect-panel/server/internal/module/billing/entity/order"
-	"github.com/perfect-panel/server/pkg/xerr"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/perfect-panel/backend/internal/auth/token"
+	"github.com/perfect-panel/backend/internal/config"
+	"github.com/perfect-panel/backend/internal/infra/rediskeys"
+	dto "github.com/perfect-panel/backend/internal/module/billing/contract"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/orderevents"
+	"github.com/perfect-panel/backend/pkg/xerr"
+	"github.com/redis/go-redis/v9"
 )
 
 // streamOrder is a user's pending order and the ticket that streams it.
@@ -349,4 +355,49 @@ func TestStreamEndsWhenItsTicketExpires(t *testing.T) {
 	if len(got) == 0 || got[len(got)-1] != "stream.expiring" {
 		t.Fatalf("stream delivered %v, want it to end with stream.expiring", got)
 	}
+}
+
+// The subscriber has a dedicated Redis connection while Publish uses the
+// command hook. Both must resolve the same physical channel.
+func TestOrderStreamUsesProjectChannel(t *testing.T) {
+	server := miniredis.RunT(t)
+	cfg := config.RedisConfig{Host: server.Addr(), KeyPrefix: "shop"}
+	client := cfg.NewClient()
+	t.Cleanup(func() { _ = client.Close() })
+	broker := RedisBroker{Client: client, Prefix: rediskeys.New(cfg.KeyPrefix)}
+	ctx := t.Context()
+	sub, err := broker.Subscribe(ctx, "order-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Close() })
+	b := orderevents.RedisBroadcaster{Client: client}
+	if err := b.Broadcast(ctx, &order.Event{OrderNo: "order-1", ID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case _, ok := <-sub.Wake():
+		if !ok {
+			t.Fatal("subscription closed before the broadcast")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("project-scoped order stream missed the broadcast")
+	}
+}
+
+func TestRedisWakeupsRetainOneReplayWhileStreamIsBusy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		messages := make(chan *redis.Message)
+		wake := redisWakeups(messages)
+		messages <- &redis.Message{}
+		messages <- &redis.Message{}
+		close(messages)
+		synctest.Wait() // the forwarder has finished before the stream begins reading
+		if _, ok := <-wake; !ok {
+			t.Fatal("no replay pending after a burst")
+		}
+		if _, ok := <-wake; ok {
+			t.Fatal("burst scheduled a second replay")
+		}
+	})
 }

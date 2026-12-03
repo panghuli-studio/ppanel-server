@@ -11,10 +11,10 @@ import (
 	"time"
 
 	"github.com/cloudwego/hertz/pkg/common/ut"
-	"github.com/perfect-panel/server/internal/auth/usersession"
-	dto "github.com/perfect-panel/server/internal/module/billing/contract"
-	"github.com/perfect-panel/server/internal/module/billing/entity/order"
-	"github.com/perfect-panel/server/pkg/xerr"
+	"github.com/perfect-panel/backend/internal/auth/usersession"
+	dto "github.com/perfect-panel/backend/internal/module/billing/contract"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	"github.com/perfect-panel/backend/pkg/xerr"
 )
 
 const idempotencyKeyRule = "Idempotency-Key must contain 16-128 printable ASCII characters"
@@ -347,6 +347,9 @@ func TestV2CheckoutHandlerResumesThePaymentOfAPendingOrder(t *testing.T) {
 	_, owner := f.buyer()
 	userOrder := f.userOrder(t, owner)
 	guestOrder, capability := f.guestOrder(t)
+
+	w := f.serve(owner, http.MethodPost, "/v2/public/orders/"+userOrder+"/checkout", `{"return_url":"https://panel.example.com/orders?tab=recent&view=compact"}`)
+	assertFailure(t, w, xerr.InvalidParams, "Param Error")
 
 	var resumed dto.V2OrderResponse
 	success(t, f.serve(owner, http.MethodPost, "/v2/public/orders/"+userOrder+"/checkout", `{"return_url":"https://panel.example.com/again"}`), &resumed)

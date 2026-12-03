@@ -4,10 +4,11 @@
 package render
 
 import (
+	"fmt"
 	"strings"
 
-	"github.com/perfect-panel/server/internal/module/network/entity/node"
-	"github.com/perfect-panel/server/pkg/logger"
+	"github.com/perfect-panel/backend/internal/module/network/entity/node"
+	"github.com/perfect-panel/backend/pkg/logger"
 )
 
 // Adapter collects what a client configuration is rendered from.
@@ -128,8 +129,17 @@ func (adapter *Adapter) Proxies(servers []*node.Node) ([]Proxy, error) {
 			continue
 		}
 		for _, protocol := range protocols {
-			if protocolType := canonicalProtocolType(protocol.Type); protocolType == itemProtocol {
+			if protocolType := canonicalProtocolType(protocol.Type); protocolType == itemProtocol && protocol.ListenerID == item.ListenerID && (protocol.ListenerID == "" || protocol.Enable) {
 				protocol.Type = protocolType
+				if protocolType == "nowhere" {
+					protocol, err = node.NormalizeProtocolForStorage(protocol)
+					if err != nil {
+						return nil, fmt.Errorf("nowhere node %d configuration: %w", item.Id, err)
+					}
+					if !protocol.Enable {
+						continue
+					}
+				}
 				proxies = append(proxies, newProxy(item, protocol))
 			}
 		}

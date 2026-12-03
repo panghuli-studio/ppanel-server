@@ -3,17 +3,18 @@ package serverapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
-	dto "github.com/perfect-panel/server/internal/module/network/contract"
-	"github.com/perfect-panel/server/internal/module/network/entity/node"
-	"github.com/perfect-panel/server/internal/module/subscription"
-	"github.com/perfect-panel/server/internal/module/subscription/entity/subscribe"
-	"github.com/perfect-panel/server/internal/module/subscription/entity/usersub"
+	dto "github.com/perfect-panel/backend/internal/module/network/contract"
+	"github.com/perfect-panel/backend/internal/module/network/entity/node"
+	"github.com/perfect-panel/backend/internal/module/subscription"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/subscribe"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/usersub"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
@@ -42,7 +43,13 @@ func (s *scopeStore) FindOneServer(context.Context, int64) (*node.Server, error)
 	return &server, nil
 }
 
-func (s *scopeStore) ServerCacheGeneration(context.Context, int64) (int64, error) { return 0, nil }
+func (s *scopeStore) ServerCacheGeneration(ctx context.Context, serverID int64) (int64, error) {
+	generation, err := s.redis.Get(ctx, fmt.Sprintf(node.ServerCacheGenerationKey, serverID)).Int64()
+	if errors.Is(err, redis.Nil) {
+		return 0, nil
+	}
+	return generation, err
+}
 
 func (s *scopeStore) ListNodes(_ context.Context, params *node.FilterNodeParams) ([]*node.Node, error) {
 	s.lookups++
@@ -70,6 +77,20 @@ func (s *scopeStore) ServableSubscriptionsByNodeScope(_ context.Context, nodeIDs
 	}, nil
 }
 
+func (s *scopeStore) SubscriptionsByIDs(ctx context.Context, ids []int64) ([]*usersub.Subscribe, error) {
+	var rows []*usersub.Subscribe
+	for _, id := range ids {
+		r, err := s.SubscriptionByID(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if r != nil {
+			rows = append(rows, r)
+		}
+	}
+	return rows, nil
+}
+
 func (s *scopeStore) SubscriptionByID(_ context.Context, id int64) (*usersub.Subscribe, error) {
 	if s.placeholderOwner == nil || s.placeholderOwner.Id != id {
 		return nil, gorm.ErrRecordNotFound
@@ -82,7 +103,7 @@ func (s *scopeStore) FindEnabledUserIDs(context.Context, []int64) ([]int64, erro
 	return []int64{100}, nil
 }
 
-func newScopeDeps(t *testing.T) (Deps, *scopeStore, *redis.Client) {
+func newScopeDeps(t testing.TB) (Deps, *scopeStore, *redis.Client) {
 	t.Helper()
 	redisServer := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})

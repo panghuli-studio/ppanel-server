@@ -4,24 +4,30 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
-	dto "github.com/perfect-panel/server/internal/module/billing/contract"
-	"github.com/perfect-panel/server/internal/module/billing/entity/order"
-	paymentEntity "github.com/perfect-panel/server/internal/module/billing/entity/payment"
-	"github.com/perfect-panel/server/internal/module/billing/internal/payment"
-	"github.com/perfect-panel/server/internal/module/billing/internal/payment/epay"
-	"github.com/perfect-panel/server/internal/module/billing/internal/settle"
-	"github.com/perfect-panel/server/pkg/logger"
+	dto "github.com/perfect-panel/backend/internal/module/billing/contract"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	paymentEntity "github.com/perfect-panel/backend/internal/module/billing/entity/payment"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/payment"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/payment/epay"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/payment/epay/protocol"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/settle"
+	"github.com/perfect-panel/backend/pkg/logger"
 )
 
 // epayCurrency is the only currency EPay-compatible gateways collect.
 const epayCurrency = "CNY"
 
 type epayGateway struct {
-	config paymentEntity.EPayConfig
-	client *epay.Client
+	config         paymentEntity.EPayConfig
+	client         *epay.Client
+	v1             *protocol.V1Client
+	v2             *protocol.Client
+	siteRelative   bool
+	schemeRelative bool
 }
 
 func openEPay(r *Registry, method *paymentEntity.Payment) (Gateway, error) {
@@ -29,13 +35,38 @@ func openEPay(r *Registry, method *paymentEntity.Payment) (Gateway, error) {
 	if err := config.Unmarshal([]byte(method.Config)); err != nil {
 		return nil, fmt.Errorf("decode EPay configuration: %w", err)
 	}
-	if config.Pid == "" || config.Url == "" || config.Key == "" {
-		return nil, errors.New("incomplete payment configuration")
+	config.Version = strings.ToLower(strings.TrimSpace(config.Version))
+	config.CheckoutMode = strings.ToLower(strings.TrimSpace(config.CheckoutMode))
+	config.Url = strings.TrimSpace(config.Url)
+	schemeRelative := strings.HasPrefix(config.Url, "//")
+	endpoint, siteRelative, err := epayEndpoint(config.Url, method.Domain)
+	if err != nil {
+		return nil, err
 	}
-	return &epayGateway{
-		config: config,
-		client: epay.NewClient(config.Pid, config.Url, config.Key, config.Type, epay.WithHTTPClient(r.httpClient)),
-	}, nil
+	config.Url = endpoint
+	gw, err := newEPayGateway(config, r.httpClient)
+	if err != nil {
+		return nil, err
+	}
+	gw.siteRelative, gw.schemeRelative = siteRelative, schemeRelative
+	return gw, nil
+}
+
+func epayEndpoint(raw, domain string) (string, bool, error) {
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "//") {
+		// Server-side queries have no browser scheme; use HTTPS while the
+		// browser-facing checkout retains the configured scheme-relative URL.
+		return "https:" + raw, false, nil
+	}
+	if !strings.HasPrefix(raw, "/") {
+		return raw, false, nil
+	}
+	base := strings.TrimSuffix(strings.TrimSpace(domain), "/")
+	if base == "" {
+		return "", false, errors.New("a site-relative EPay URL requires the payment method domain")
+	}
+	return base + raw, true, nil
 }
 
 func normalizeEPay(raw []byte) (string, error) {
@@ -43,6 +74,21 @@ func normalizeEPay(raw []byte) (string, error) {
 	if err := config.Unmarshal(raw); err != nil {
 		return "", err
 	}
+	configured := strings.TrimSpace(config.Url)
+	strict := strings.EqualFold(strings.TrimSpace(config.Version), "v2") || strings.EqualFold(strings.TrimSpace(config.CheckoutMode), "api")
+	if strict && strings.HasPrefix(configured, "/") {
+		resolved, _, err := epayEndpoint(configured, "https://relative.invalid")
+		if err != nil {
+			return "", err
+		}
+		config.Url = resolved
+	}
+	validated, err := newEPayGateway(config, nil)
+	if err != nil {
+		return "", err
+	}
+	config = validated.config
+	config.Url = configured
 	content, err := config.Marshal()
 	return string(content), err
 }
@@ -53,8 +99,21 @@ func (g *epayGateway) ChargeCurrency() string { return epayCurrency }
 
 func (g *epayGateway) NeedsNotifyURL(*order.Order) bool { return true }
 
-// StartPayment builds the signed redirect to the gateway's payment page.
-func (g *epayGateway) StartPayment(_ context.Context, c Checkout) (*dto.CheckoutOrderResponse, error) {
+// StartPayment builds a signed page redirect or reuses a durable API checkout.
+func (g *epayGateway) StartPayment(ctx context.Context, c Checkout) (*dto.CheckoutOrderResponse, error) {
+	if g.config.CheckoutMode == "api" {
+		return g.startAPI(ctx, c)
+	}
+	if g.v2 != nil {
+		form, err := g.v2.PagePayment(protocol.Payment{
+			Type: g.config.Type, Name: c.Subject, OutTradeNo: c.Order.OrderNo,
+			Money: payment.FormatAmount(c.Charge.Amount), NotifyURL: c.NotifyURL, ReturnURL: c.ReturnURL,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &dto.CheckoutOrderResponse{Type: "url", CheckoutUrl: g.browserURL(form.URL())}, nil
+	}
 	payURL, err := g.client.CreatePayUrl(epay.Order{
 		Name:      c.Subject,
 		Amount:    c.Charge.Amount,
@@ -66,10 +125,21 @@ func (g *epayGateway) StartPayment(_ context.Context, c Checkout) (*dto.Checkout
 	if err != nil {
 		return nil, err
 	}
-	return &dto.CheckoutOrderResponse{Type: "url", CheckoutUrl: payURL}, nil
+	return &dto.CheckoutOrderResponse{Type: "url", CheckoutUrl: g.browserURL(payURL)}, nil
 }
 
-// Reconcile queries the order at the gateway. EPay-compatible gateways have
+func (g *epayGateway) browserURL(payURL string) string {
+	if g.siteRelative {
+		if parsed, err := url.Parse(payURL); err == nil {
+			return parsed.RequestURI()
+		}
+	} else if g.schemeRelative {
+		return strings.TrimPrefix(payURL, "https:")
+	}
+	return payURL
+}
+
+// Reconcile queries the order at the gateway. Legacy V1-compatible gateways have
 // no cancellation API, and a late callback on a closed order is rejected
 // rather than reopened or refunded. A paid order is settled; an order the
 // gateway explicitly lists as awaiting payment closes once it is
@@ -85,6 +155,9 @@ func (g *epayGateway) Reconcile(ctx context.Context, req CloseRequest) (Reconcil
 		// Checkout never started; safe to close if it still has not when
 		// the close commits.
 		return Reconciliation{RequireStableCheckout: true}, nil
+	}
+	if g.v2 != nil {
+		return g.reconcileV2(ctx, req)
 	}
 	result, err := g.client.QueryOrder(ctx, o.OrderNo)
 	if err != nil {
@@ -113,7 +186,9 @@ func (g *epayGateway) Reconcile(ctx context.Context, req CloseRequest) (Reconcil
 		return Reconciliation{}, fmt.Errorf("cannot safely reconcile paid EPay order %s: gateway query has no transaction details", o.OrderNo)
 	}
 	amount, err := payment.ParseAmount(result.Money)
-	if err != nil || result.OrderNo != o.OrderNo || result.MerchantID != g.config.Pid || result.Type != g.config.Type || amount != o.PaymentAmount || result.TradeNo == "" {
+	if err != nil || result.OrderNo != o.OrderNo || result.MerchantID != g.config.Pid ||
+		(g.config.Type != "" && result.Type != g.config.Type) || result.Type == "" ||
+		amount != o.PaymentAmount || result.TradeNo == "" || (o.TradeNo != "" && o.TradeNo != result.TradeNo) {
 		return Reconciliation{}, fmt.Errorf("EPay order %s query does not match payment expectation", o.OrderNo)
 	}
 	return Reconciliation{TradeNo: result.TradeNo}, nil
@@ -123,15 +198,24 @@ type epayNotice struct {
 	paymentType string
 }
 
-// ParseCallback verifies the MD5 signature and the callback fields: the
+// ParseCallback verifies the configured protocol's signature and callback fields: the
 // merchant, the payment type, a successful trade status and the amount.
 func (g *epayGateway) ParseCallback(_ context.Context, n Notification) (*Notice, error) {
 	params := n.Params
 	if params == nil {
 		params = map[string]string{}
 	}
-	if !g.client.VerifySign(params) {
-		return nil, errors.New("verify sign failed")
+	if g.v2 != nil {
+		if _, err := g.v2.VerifyNotification(singleValues(params)); err != nil {
+			return nil, err
+		}
+	} else {
+		if !g.client.VerifySign(params) {
+			return nil, errors.New("verify sign failed")
+		}
+		if !strings.EqualFold(params["sign_type"], "MD5") {
+			return nil, errors.New("unsupported signature type")
+		}
 	}
 	orderNo, tradeNo := params["out_trade_no"], params["trade_no"]
 	if orderNo == "" || len(orderNo) > 255 || strings.TrimSpace(orderNo) != orderNo {
@@ -148,9 +232,6 @@ func (g *epayGateway) ParseCallback(_ context.Context, n Notification) (*Notice,
 	}
 	if params["trade_status"] != "TRADE_SUCCESS" {
 		return nil, errors.New("trade status is not success")
-	}
-	if !strings.EqualFold(params["sign_type"], "MD5") {
-		return nil, errors.New("unsupported signature type")
 	}
 	amount, err := payment.ParseAmount(params["money"])
 	if err != nil {
@@ -169,18 +250,11 @@ func (g *epayGateway) ParseCallback(_ context.Context, n Notification) (*Notice,
 
 func (g *epayGateway) CheckOrder(*order.Order, *Notice) error { return nil }
 
-// ConfirmPayment re-queries the gateway. A gateway without the query API is
-// accepted on the strength of the verified signature alone.
+// ConfirmPayment requires a matching transaction from the gateway before settlement.
 func (g *epayGateway) ConfirmPayment(ctx context.Context, o *order.Order, notice *Notice) error {
-	queried, err := g.client.QueryOrder(ctx, o.OrderNo)
-	if errors.Is(err, epay.ErrQueryNotSupported) {
-		logger.WithContext(ctx).Infow("[EPayNotify] Gateway does not support order query; accepting signature-verified callback",
-			logger.Field("orderNo", o.OrderNo),
-		)
-		return nil
-	}
+	queried, err := g.queryOrder(ctx, o.OrderNo)
 	if err != nil {
-		return err
+		return fmt.Errorf("EPay payment query: %w: %w", err, ErrUnconfirmed)
 	}
 	detail, _ := notice.detail.(epayNotice)
 	return g.validateQueried(queried, notice, detail.paymentType)
@@ -190,13 +264,13 @@ func (g *epayGateway) validateQueried(result *epay.QueryResult, notice *Notice, 
 	if result == nil || !result.Paid {
 		return errors.New("gateway order is not paid")
 	}
-	// Some compatible gateways expose only a payment status from their query
-	// endpoint. The callback is still signature-verified and its payment
-	// fields are validated before this point, so status confirmation is
-	// useful without pretending omitted fields were verified by the query.
 	if result.StatusOnly {
-		return nil
+		return fmt.Errorf("EPay query omitted transaction details: %w", ErrUnconfirmed)
 	}
+	return g.validateQueriedDetails(result, notice, paymentType)
+}
+
+func (g *epayGateway) validateQueriedDetails(result *epay.QueryResult, notice *Notice, paymentType string) error {
 	if result.OrderNo != notice.OrderNo {
 		return errors.New("gateway order number mismatch")
 	}
@@ -206,7 +280,7 @@ func (g *epayGateway) validateQueried(result *epay.QueryResult, notice *Notice, 
 	if result.MerchantID != g.config.Pid {
 		return errors.New("gateway merchant id mismatch")
 	}
-	if result.Type != paymentType || (g.config.Type != "" && result.Type != g.config.Type) {
+	if result.Type == "" || result.Type != paymentType || (g.config.Type != "" && result.Type != g.config.Type) {
 		return errors.New("gateway payment type mismatch")
 	}
 	queriedAmount, err := payment.ParseAmount(result.Money)

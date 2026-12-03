@@ -1,6 +1,6 @@
 package node
 
-import "github.com/perfect-panel/server/internal/infra/nodeversion"
+import "github.com/perfect-panel/backend/internal/infra/nodeversion"
 
 // UpgradeAvailable 判断节点是否有可用升级。
 //

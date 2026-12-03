@@ -14,15 +14,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/perfect-panel/backend/internal/repository/kernel"
+
 	"github.com/alicebob/miniredis/v2"
-	"github.com/perfect-panel/server/internal/module/platform/entity/inbox"
-	"github.com/perfect-panel/server/internal/module/platform/entity/log"
-	"github.com/perfect-panel/server/internal/module/subscription/entity/entitlement"
-	"github.com/perfect-panel/server/internal/module/subscription/entity/subscribe"
-	"github.com/perfect-panel/server/internal/module/subscription/entity/usersub"
-	"github.com/perfect-panel/server/internal/module/subscription/internal/repo"
-	"github.com/perfect-panel/server/internal/repository"
-	"github.com/perfect-panel/server/pkg/cache"
+	"github.com/perfect-panel/backend/internal/module/platform/entity/inbox"
+	"github.com/perfect-panel/backend/internal/module/platform/entity/log"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/entitlement"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/subscribe"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/usersub"
+	"github.com/perfect-panel/backend/internal/module/subscription/internal/repo"
+	"github.com/perfect-panel/backend/internal/repository"
+	"github.com/perfect-panel/backend/pkg/cache"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -237,7 +239,10 @@ func NewInbox(db *gorm.DB) *Inbox { return &Inbox{db: db} }
 func NewLogs(db *gorm.DB) *Logs { return &Logs{db: db} }
 
 // Inbox is a SQLite-backed repository.InboxRepo.
-type Inbox struct{ db *gorm.DB }
+type Inbox struct {
+	kernel.TrafficReportReceipts
+	db *gorm.DB
+}
 
 var _ repository.InboxRepo = (*Inbox)(nil)
 

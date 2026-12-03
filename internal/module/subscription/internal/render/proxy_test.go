@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/perfect-panel/server/internal/module/network/entity/node"
+	"github.com/perfect-panel/backend/internal/module/network/entity/node"
 )
 
 // serverOnlyFields are the protocol settings a client never receives: the
@@ -17,7 +17,7 @@ import (
 // target (clients connect to the node and send the SNI) and the DNS provider
 // with the credentials the node's ACME client uses.
 var serverOnlyFields = map[string]bool{
-	"Port": true, "Enable": true, "Plugin": true, "PluginOptions": true,
+	"ListenerID": true, "CertificateSlot": true, "Port": true, "Enable": true, "Plugin": true, "PluginOptions": true,
 	"RealityPrivateKey": true, "EncryptionTicket": true, "EncryptionServerPadding": true, "EncryptionPrivateKey": true,
 	"RealityServerAddr": true, "RealityServerPort": true, "CertDNSProvider": true, "CertDNSEnv": true,
 }

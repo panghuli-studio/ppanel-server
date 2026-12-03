@@ -10,15 +10,15 @@ import (
 	"syscall"
 	"uuid"
 
-	"github.com/perfect-panel/server/internal/app"
-	"github.com/perfect-panel/server/internal/app/buildinfo"
-	"github.com/perfect-panel/server/internal/app/lifecycle"
-	"github.com/perfect-panel/server/internal/config"
-	"github.com/perfect-panel/server/internal/transport/http/setup"
-	"github.com/perfect-panel/server/pkg/conf"
-	"github.com/perfect-panel/server/pkg/logger"
-	"github.com/perfect-panel/server/pkg/orm"
-	"github.com/perfect-panel/server/pkg/timeutil"
+	"github.com/perfect-panel/backend/internal/app"
+	"github.com/perfect-panel/backend/internal/app/buildinfo"
+	"github.com/perfect-panel/backend/internal/app/lifecycle"
+	"github.com/perfect-panel/backend/internal/config"
+	"github.com/perfect-panel/backend/internal/transport/http/setup"
+	"github.com/perfect-panel/backend/pkg/conf"
+	"github.com/perfect-panel/backend/pkg/logger"
+	"github.com/perfect-panel/backend/pkg/orm"
+	"github.com/perfect-panel/backend/pkg/timeutil"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -61,6 +61,9 @@ func getServers(ctx context.Context) *lifecycle.Group {
 	// The wizard writes the file and reports once it is complete, or with
 	// the error that stopped its listener.
 	if initConfig(&c) {
+		if c.Legacy.Mode != "" {
+			log.Fatalf("Legacy mode requires Database and Redis configuration before starting")
+		}
 		status, engine := setup.Start(startConfigPath, c.Port)
 		if err := <-status; err != nil {
 			log.Fatalf("setup wizard: %v", err)
@@ -70,6 +73,9 @@ func getServers(ctx context.Context) *lifecycle.Group {
 		}
 	}
 	conf.MustLoad(startConfigPath, &c)
+	if err := c.Redis.Validate(); err != nil {
+		log.Fatal(err)
+	}
 	// Sessions, order event tickets and guest-checkout HMACs are all keyed by
 	// this secret; an empty one lets anyone forge them.
 	if c.JwtAuth.AccessSecret == "" {
@@ -87,7 +93,7 @@ func getServers(ctx context.Context) *lifecycle.Group {
 		logger.Errorf("Logger setup failed: %v", err.Error())
 	}
 
-	return app.NewServices(c)
+	return app.NewServicesContext(ctx, c)
 }
 
 // createConfigFileIfMissing creates an empty configuration file, and its
@@ -147,18 +153,17 @@ func initConfig(c *config.Config) bool {
 	if uri == "" {
 		return true
 	}
-	addr, pass, db, err := config.ParseRedisURI(uri)
+	rds, err := c.Redis.WithURI(uri)
 	if err != nil {
 		log.Printf("PPANEL_REDIS is not a redis:// URI (%v); starting the setup wizard instead", err)
 		return true
 	}
-	c.Redis.Host = addr
-	c.Redis.Pass = pass
-	c.Redis.DB = db
+	c.Redis = rds
 
 	// Every boot setting the file already had is written back with the
 	// generated secret and the connections.
 	newConfig := config.File{
+		Legacy:         c.Legacy,
 		Host:           c.Host,
 		AppLocation:    c.AppLocation,
 		Port:           c.Port,

@@ -4,7 +4,7 @@ import (
 	"encoding/hex"
 	"testing"
 
-	"github.com/perfect-panel/server/internal/module/network/entity/node"
+	"github.com/perfect-panel/backend/internal/module/network/entity/node"
 )
 
 // Generated server keys come from 32 random bytes each, in the format the
@@ -34,5 +34,15 @@ func TestGeneratedServerKeysAreRandomHex(t *testing.T) {
 		if raw, err := hex.DecodeString(seed); err != nil || len(raw) != generatedServerKeySeedBytes {
 			t.Fatalf("seed %q decodes to %d bytes, %v; want %d", seed, len(raw), err, generatedServerKeySeedBytes)
 		}
+	}
+}
+
+func TestNewSS2022ListenersHaveIndependentKeys(t *testing.T) {
+	a := node.Protocol{Type: "shadowsocks", Cipher: "2022-blake3-aes-128-gcm"}
+	b := a
+	ensureShadowsocks2022ServerKey(&a, nil)
+	ensureShadowsocks2022ServerKey(&b, nil)
+	if len(a.ServerKey) != 16 || len(b.ServerKey) != 16 || a.ServerKey == b.ServerKey {
+		t.Fatal("new listener keys are not independent")
 	}
 }

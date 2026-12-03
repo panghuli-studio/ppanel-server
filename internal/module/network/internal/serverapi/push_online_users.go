@@ -5,19 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 
-	dto "github.com/perfect-panel/server/internal/module/network/contract"
-	"github.com/perfect-panel/server/internal/module/network/entity/node"
-	"github.com/perfect-panel/server/pkg/logger"
+	dto "github.com/perfect-panel/backend/internal/module/network/contract"
+	"github.com/perfect-panel/backend/internal/module/network/entity/node"
+	"github.com/perfect-panel/backend/pkg/logger"
 )
 
 // The bounds of one online-user report.
 const (
 	// maxOnlineUsersPerReport bounds the entries of one report.
 	maxOnlineUsersPerReport = 10000
-	// maxOnlineIPsPerSubscription bounds the addresses one report records
-	// for one subscription.
-	maxOnlineIPsPerSubscription = 64
 	// maxIPTextLength is the longest textual IP address, an IPv4-mapped
 	// IPv6 address written out.
 	maxIPTextLength = 45
@@ -54,11 +52,7 @@ func (s *Service) PushOnlineUsers(ctx context.Context, req *dto.OnlineUsersReque
 	}
 
 	log := logger.WithContext(ctx)
-	if _, err := s.deps.Servers.FindOneServer(ctx, req.ServerId); err != nil {
-		log.Errorw("[PushOnlineUsers] FindOne error", logger.Field("error", err))
-		return fmt.Errorf("server not found: %w", err)
-	}
-	served, err := s.servedSubscriptionIDs(ctx, req.ServerId, req.Protocol)
+	served, err := s.servedSubscriptionIDs(ctx, req.ServerId, req.UserScope())
 	if err != nil {
 		log.Errorw("[PushOnlineUsers] resolve the served subscriptions failed", logger.Field("error", err.Error()))
 		return fmt.Errorf("resolve served subscriptions: %w", err)
@@ -75,10 +69,11 @@ func (s *Service) PushOnlineUsers(ctx context.Context, req *dto.OnlineUsersReque
 			}
 			continue
 		}
-		if len(onlineUsers[user.SID]) >= maxOnlineIPsPerSubscription {
+		address := addresses[i].String()
+		if slices.Contains(onlineUsers[user.SID], address) {
 			continue
 		}
-		onlineUsers[user.SID] = append(onlineUsers[user.SID], addresses[i].String())
+		onlineUsers[user.SID] = append(onlineUsers[user.SID], address)
 	}
 	if unserved > 0 {
 		// A few are expected around a user-list refresh; many point at a
@@ -90,7 +85,7 @@ func (s *Service) PushOnlineUsers(ctx context.Context, req *dto.OnlineUsersReque
 			logger.Field("sids", unservedSIDs),
 		)
 	}
-	if err := s.deps.Online.UpdateOnlineUserSubscribe(ctx, req.ServerId, req.Protocol, onlineUsers); err != nil {
+	if err := s.deps.Online.UpdateOnlineUserSubscribe(ctx, req.ServerId, req.Scope(), onlineUsers); err != nil {
 		log.Errorw("[PushOnlineUsers] cache operation error", logger.Field("error", err))
 		return err
 	}
@@ -98,5 +93,5 @@ func (s *Service) PushOnlineUsers(ctx context.Context, req *dto.OnlineUsersReque
 		log.Errorw("[PushOnlineUsers] cache operation error", logger.Field("error", err))
 		return err
 	}
-	return nil
+	return s.renewOnlineDevices(ctx, onlineUsers)
 }

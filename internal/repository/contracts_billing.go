@@ -4,9 +4,9 @@ import (
 	"context"
 	"time"
 
-	"github.com/perfect-panel/server/internal/module/billing/entity/coupon"
-	"github.com/perfect-panel/server/internal/module/billing/entity/order"
-	"github.com/perfect-panel/server/internal/module/billing/entity/payment"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/coupon"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/payment"
 )
 
 // OrderRepo manages the order table: an order from its creation through
@@ -22,6 +22,9 @@ type OrderRepo interface {
 	UpdateOrderStatusFrom(ctx context.Context, orderNo string, from, status uint8) (bool, error)
 	UpdatePaymentExpectation(ctx context.Context, orderNo string, amount int64, currency string) (bool, error)
 	SetPaymentTradeNoIfEmpty(ctx context.Context, orderNo, tradeNo string) (bool, error)
+	ReservePaymentCapture(ctx context.Context, orderNo, tradeNo string) (bool, error)
+	BeginPaymentSession(ctx context.Context, orderNo string) (bool, error)
+	CompletePaymentSession(ctx context.Context, orderNo, tradeNo, session string) (bool, error)
 	MarkOrderPaid(ctx context.Context, orderNo, tradeNo string) (bool, error)
 	// SetCommission records the referral commission paid for the order and
 	// the referrer credited with it; a refund reverses it in proportion
