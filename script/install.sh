@@ -110,7 +110,7 @@ msg "Writing ${UNIT_FILE} / 写入 systemd 服务文件 ..."
 cat > "$UNIT_FILE" <<EOF
 [Unit]
 Description=PPanel Server
-Documentation=https://github.com/${REPO}/blob/master/docs/guide/install.md
+Documentation=https://github.com/${REPO}/blob/main/docs/guide/install.md
 After=network-online.target
 Wants=network-online.target
 
@@ -154,7 +154,8 @@ PPanel 服务端 ${VERSION} 已安装到 ${INSTALL_DIR}，以 ${SERVICE_USER} �
 
 EOF
 
-if grep -q 'AccessSecret' "${INSTALL_DIR}/etc/ppanel.yaml" 2>/dev/null; then
+# The shipped template includes an empty JWT secret before setup runs.
+if grep -Eq "^[^#]*AccessSecret:[[:space:]]*(\"[^\"]+\"|'[^']+'|[^[:space:]\"'#,}])" "${INSTALL_DIR}/etc/ppanel.yaml" 2>/dev/null; then
 	cat <<EOF
 The configuration is complete; the API listens on the Host:Port of etc/ppanel.yaml (0.0.0.0:8080 by default).
 配置已完成，API 监听 etc/ppanel.yaml 中的 Host:Port（默认 0.0.0.0:8080）。
@@ -183,6 +184,6 @@ Finish the installation in ONE of two ways / 请用以下两种方式之一完�
      systemctl restart ${SERVICE_NAME} && journalctl -u ${SERVICE_NAME} -f
    PostgreSQL: PPANEL_DB=postgres://user:password@127.0.0.1:5432/ppanel?sslmode=require
 
-Documentation / 文档: https://github.com/${REPO}/blob/master/docs/guide/install.md
+Documentation / 文档: https://github.com/${REPO}/blob/main/docs/guide/install.md
 EOF
 fi

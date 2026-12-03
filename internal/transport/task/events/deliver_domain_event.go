@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/hibiken/asynq"
-	"github.com/perfect-panel/server/internal/infra/eventbus"
-	"github.com/perfect-panel/server/internal/infra/taskqueue"
+	"github.com/pars-aria-labs/asynq"
+	"github.com/perfect-panel/backend/internal/infra/eventbus"
+	"github.com/perfect-panel/backend/internal/infra/taskqueue"
 )
 
 // DeliverDomainEventHandler is the delivery worker: each task carries one

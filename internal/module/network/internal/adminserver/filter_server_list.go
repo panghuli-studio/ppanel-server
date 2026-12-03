@@ -5,13 +5,13 @@ import (
 	"sort"
 	"time"
 
-	"github.com/perfect-panel/server/internal/infra/nodeversion"
-	dto "github.com/perfect-panel/server/internal/module/network/contract"
-	"github.com/perfect-panel/server/internal/module/network/entity/node"
-	"github.com/perfect-panel/server/internal/module/network/internal/protocolmap"
-	"github.com/perfect-panel/server/internal/module/subscription/entity/usersub"
-	"github.com/perfect-panel/server/pkg/logger"
-	"github.com/perfect-panel/server/pkg/xerr"
+	"github.com/perfect-panel/backend/internal/infra/nodeversion"
+	dto "github.com/perfect-panel/backend/internal/module/network/contract"
+	"github.com/perfect-panel/backend/internal/module/network/entity/node"
+	"github.com/perfect-panel/backend/internal/module/network/internal/protocolmap"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/usersub"
+	"github.com/perfect-panel/backend/pkg/logger"
+	"github.com/perfect-panel/backend/pkg/xerr"
 )
 
 // serverListReader is what the server list reads of the network data: the
@@ -88,7 +88,7 @@ func listServers(ctx context.Context, servers serverListReader, subscriptions On
 			LatestVersion:    latest,
 			UpgradeAvailable: node.UpgradeAvailable(status.Version, latest),
 		}
-		online := onlineIPs(ctx, servers, datum.Id, server.Protocols)
+		online := onlineIPs(ctx, servers, server)
 		for id := range online {
 			subscriptionIDs = append(subscriptionIDs, id)
 		}
@@ -101,7 +101,7 @@ func listServers(ctx context.Context, servers serverListReader, subscriptions On
 		item.server.Status.Online = onlineUsers(item.online, users)
 		list = append(list, item.server)
 	}
-	return &dto.FilterServerListResponse{List: list, Total: total}, nil
+	return &dto.FilterServerListResponse{List: list, Total: total, ListenerIDSupported: true}, nil
 }
 
 // serverDTO is the listed form of a stored server, before the list adds its
@@ -109,6 +109,7 @@ func listServers(ctx context.Context, servers serverListReader, subscriptions On
 // reported has a zero report time.
 func serverDTO(datum *node.Server) dto.Server {
 	server := dto.Server{
+		ListenerMode: datum.ListenerMode, ListenerRevision: datum.ListenerRevision,
 		Id:        datum.Id,
 		Name:      datum.Name,
 		Country:   datum.Country,
@@ -126,17 +127,21 @@ func serverDTO(datum *node.Server) dto.Server {
 
 // onlineIPs gathers the IPs the server's protocols report online, merged by
 // subscription.
-func onlineIPs(ctx context.Context, servers serverListReader, serverID int64, protocols []dto.Protocol) map[int64][]dto.ServerOnlineIP {
+func onlineIPs(ctx context.Context, servers serverListReader, server dto.Server) map[int64][]dto.ServerOnlineIP {
 	online := make(map[int64][]dto.ServerOnlineIP)
-	for _, protocol := range protocols {
-		data, err := servers.OnlineUserSubscribe(ctx, serverID, protocol.Type)
+	for _, protocol := range server.Protocols {
+		id := ""
+		if server.ListenerMode {
+			id = protocol.ListenerID
+		}
+		data, err := servers.OnlineUserSubscribe(ctx, server.Id, node.Scope(protocol.Type, id))
 		if err != nil {
-			logger.WithContext(ctx).Errorw("[FilterServerList] Read online users failed", logger.Field("error", err.Error()), logger.Field("server_id", serverID), logger.Field("protocol", protocol.Type))
+			logger.WithContext(ctx).Errorw("[FilterServerList] Read online users failed", logger.Field("error", err.Error()), logger.Field("server_id", server.Id), logger.Field("protocol", protocol.Type))
 			continue
 		}
 		for subscriptionID, ips := range data {
 			for _, ip := range ips {
-				online[subscriptionID] = append(online[subscriptionID], dto.ServerOnlineIP{IP: ip, Protocol: protocol.Type})
+				online[subscriptionID] = append(online[subscriptionID], dto.ServerOnlineIP{IP: ip, Protocol: protocol.Type, ListenerID: id})
 			}
 		}
 	}

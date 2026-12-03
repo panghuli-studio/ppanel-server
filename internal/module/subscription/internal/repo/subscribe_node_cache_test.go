@@ -8,8 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/perfect-panel/server/internal/module/subscription/entity/subscribe"
-	"github.com/perfect-panel/server/pkg/cache"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/subscribe"
+	"github.com/perfect-panel/backend/internal/repository"
+	"github.com/perfect-panel/backend/pkg/cache"
 )
 
 // recordingBridge records the node scopes the plan writes hand the network
@@ -61,7 +62,7 @@ func TestPlanWritesClearNodeCachesThroughTheFencedBridge(t *testing.T) {
 
 	// Inventory changes what is sold, not what the servers serve.
 	bridge.calls = nil
-	if reserved, err := plans.ReserveInventory(ctx, plan.Id); err != nil || !reserved {
+	if reserved, err := plans.ReserveInventory(ctx, plan.Id); err != nil || reserved != repository.InventoryDeducted {
 		t.Fatalf("ReserveInventory = %v, %v", reserved, err)
 	}
 	if err := plans.RestoreInventory(ctx, plan.Id); err != nil {

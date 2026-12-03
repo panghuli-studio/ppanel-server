@@ -5,14 +5,14 @@ import (
 	"errors"
 	"fmt"
 
-	dto "github.com/perfect-panel/server/internal/module/billing/contract"
-	"github.com/perfect-panel/server/internal/module/billing/entity/order"
-	"github.com/perfect-panel/server/internal/module/billing/internal/gateway"
-	"github.com/perfect-panel/server/internal/module/billing/internal/ledger"
-	"github.com/perfect-panel/server/internal/module/identity/entity/user"
-	"github.com/perfect-panel/server/internal/repository"
-	"github.com/perfect-panel/server/pkg/logger"
-	"github.com/perfect-panel/server/pkg/xerr"
+	dto "github.com/perfect-panel/backend/internal/module/billing/contract"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/gateway"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/ledger"
+	"github.com/perfect-panel/backend/internal/module/identity/entity/user"
+	"github.com/perfect-panel/backend/internal/repository"
+	"github.com/perfect-panel/backend/pkg/logger"
+	"github.com/perfect-panel/backend/pkg/xerr"
 	"gorm.io/gorm"
 )
 
@@ -148,6 +148,7 @@ func (s *Service) reconcileGateway(ctx context.Context, orderInfo *order.Order, 
 	}
 	return gw.Reconcile(ctx, gateway.CloseRequest{
 		Order: orderInfo, Explicit: explicit, SystemCurrency: s.systemCurrency(),
+		ReserveCapture: s.deps.Orders.ReservePaymentCapture,
 	})
 }
 
@@ -206,7 +207,8 @@ func (s *Service) closePending(ctx context.Context, snapshot *order.Order, requi
 // snapshot the gateway verdict was made on.
 func checkoutChanged(current, snapshot *order.Order) bool {
 	return current.PaymentCurrency != snapshot.PaymentCurrency || current.PaymentAmount != snapshot.PaymentAmount ||
-		current.TradeNo != snapshot.TradeNo || current.PaymentId != snapshot.PaymentId || current.Method != snapshot.Method
+		current.TradeNo != snapshot.TradeNo || current.PaymentId != snapshot.PaymentId || current.Method != snapshot.Method ||
+		current.PaymentSession != snapshot.PaymentSession
 }
 
 // refundGift returns the gift credit the order reserved to its buyer.

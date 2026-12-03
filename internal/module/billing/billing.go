@@ -7,28 +7,34 @@ package billing
 
 import (
 	"context"
+	"errors"
 	"time"
 
-	"github.com/perfect-panel/server/internal/auth/ratelimit"
-	dto "github.com/perfect-panel/server/internal/module/billing/contract"
-	"github.com/perfect-panel/server/internal/module/billing/entity/order"
-	paymentEntity "github.com/perfect-panel/server/internal/module/billing/entity/payment"
-	walletEntity "github.com/perfect-panel/server/internal/module/billing/entity/wallet"
-	"github.com/perfect-panel/server/internal/module/billing/internal/activation"
-	"github.com/perfect-panel/server/internal/module/billing/internal/adminorder"
-	"github.com/perfect-panel/server/internal/module/billing/internal/adminpayment"
-	"github.com/perfect-panel/server/internal/module/billing/internal/callbacks"
-	"github.com/perfect-panel/server/internal/module/billing/internal/checkout"
-	"github.com/perfect-panel/server/internal/module/billing/internal/coupon"
-	"github.com/perfect-panel/server/internal/module/billing/internal/gateway"
-	"github.com/perfect-panel/server/internal/module/billing/internal/orderevents"
-	"github.com/perfect-panel/server/internal/module/billing/internal/payment"
-	"github.com/perfect-panel/server/internal/module/billing/internal/portal"
-	"github.com/perfect-panel/server/internal/module/billing/internal/repo"
-	"github.com/perfect-panel/server/internal/module/billing/internal/userorder"
-	v2orch "github.com/perfect-panel/server/internal/module/billing/internal/v2"
-	"github.com/perfect-panel/server/internal/module/billing/internal/wallet"
-	"github.com/perfect-panel/server/internal/repository"
+	"github.com/perfect-panel/backend/internal/module/identity/entity/user"
+	"github.com/perfect-panel/backend/pkg/xerr"
+	"gorm.io/gorm"
+
+	"github.com/perfect-panel/backend/internal/auth/ratelimit"
+	"github.com/perfect-panel/backend/internal/infra/rediskeys"
+	dto "github.com/perfect-panel/backend/internal/module/billing/contract"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	paymentEntity "github.com/perfect-panel/backend/internal/module/billing/entity/payment"
+	walletEntity "github.com/perfect-panel/backend/internal/module/billing/entity/wallet"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/activation"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/adminorder"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/adminpayment"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/callbacks"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/checkout"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/coupon"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/gateway"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/orderevents"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/payment"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/portal"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/repo"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/userorder"
+	v2orch "github.com/perfect-panel/backend/internal/module/billing/internal/v2"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/wallet"
+	"github.com/perfect-panel/backend/internal/repository"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -59,6 +65,8 @@ type Service interface {
 
 	// The user-facing order queries resolve the current user from the request
 	// context, enforce ownership and never expose referrer commission.
+	LegacyCheckout(ctx context.Context, req *dto.V2CreateOrderRequest, key string) (*dto.V2OrderResponse, error)
+	OwnOrderNumberByKey(ctx context.Context, key string) (string, error)
 	QueryOrderDetail(ctx context.Context, req *dto.QueryOrderDetailRequest) (*dto.OrderDetail, error)
 	QueryOrderList(ctx context.Context, req *dto.QueryOrderListRequest) (*dto.QueryOrderListResponse, error)
 
@@ -325,7 +333,8 @@ type Deps struct {
 	Queue     OrderQueue
 	// Redis carries the outbox's wake-ups to the order event streams and
 	// bounds the streams' concurrency.
-	Redis *redis.Client
+	Redis       *redis.Client
+	RedisPrefix rediskeys.Prefix
 	// SingleModel forbids holding more than one blocking subscription;
 	// runtime-mutable, read per request.
 	SingleModel func() bool
@@ -446,7 +455,7 @@ func New(deps Deps) Service {
 			GuestReplays: guestReplayLimits(deps.Redis),
 			Stream: v2orch.StreamDeps{
 				Events:  deps.OrderEvents,
-				Broker:  v2orch.RedisBroker{Client: deps.Redis},
+				Broker:  v2orch.RedisBroker{Client: deps.Redis, Prefix: deps.RedisPrefix},
 				Limiter: v2orch.RedisLimiter{Client: deps.Redis},
 			},
 		}),
@@ -522,6 +531,30 @@ func (s *service) BatchDeleteCoupon(ctx context.Context, req *dto.BatchDeleteCou
 
 func (s *service) GetCouponList(ctx context.Context, req *dto.GetCouponListRequest) (*dto.GetCouponListResponse, error) {
 	return s.coupons.List(ctx, req)
+}
+
+func (s *service) LegacyCheckout(ctx context.Context, req *dto.V2CreateOrderRequest, key string) (*dto.V2OrderResponse, error) {
+	return s.v2.LegacyCheckout(ctx, req, key)
+}
+
+// OwnOrderNumberByKey resolves a legacy checkout draft to the exact order
+// created for this buyer. Empty means the draft has not been checked out.
+func (s *service) OwnOrderNumberByKey(ctx context.Context, key string) (string, error) {
+	u, ok := user.FromContext(ctx)
+	if !ok || u.Id <= 0 {
+		return "", xerr.NewErrCode(xerr.InvalidAccess)
+	}
+	o, err := s.orderRows.FindOneByIdempotencyKey(ctx, key)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if o.UserId != u.Id {
+		return "", xerr.NewErrCode(xerr.InvalidAccess)
+	}
+	return o.OrderNo, nil
 }
 
 func (s *service) QueryOrderDetail(ctx context.Context, req *dto.QueryOrderDetailRequest) (*dto.OrderDetail, error) {

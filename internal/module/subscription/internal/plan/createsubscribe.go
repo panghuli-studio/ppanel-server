@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 
-	dto "github.com/perfect-panel/server/internal/module/subscription/contract"
-	"github.com/perfect-panel/server/internal/module/subscription/entity/subscribe"
-	"github.com/perfect-panel/server/pkg/logger"
-	"github.com/perfect-panel/server/pkg/slicesx"
-	"github.com/perfect-panel/server/pkg/xerr"
+	dto "github.com/perfect-panel/backend/internal/module/subscription/contract"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/subscribe"
+	"github.com/perfect-panel/backend/pkg/logger"
+	"github.com/perfect-panel/backend/pkg/slicesx"
+	"github.com/perfect-panel/backend/pkg/xerr"
 )
 
 // CreateSubscribe stores a new plan after validating its configuration; it
@@ -37,7 +37,7 @@ func (s *Service) CreateSubscribe(ctx context.Context, req *dto.CreateSubscribeR
 		DeviceLimit:       req.DeviceLimit,
 		Quota:             req.Quota,
 		Nodes:             slicesx.Int64SliceToString(req.Nodes.Int64s()),
-		NodeTags:          slicesx.StringSliceToString(req.NodeTags),
+		NodeTags:          storedNodeTags(req.NodeTags),
 		Show:              req.Show,
 		Sell:              req.Sell,
 		Sort:              0,

@@ -6,12 +6,12 @@ import (
 	"testing"
 	"time"
 
-	dto "github.com/perfect-panel/server/internal/module/billing/contract"
-	"github.com/perfect-panel/server/internal/module/billing/entity/order"
-	"github.com/perfect-panel/server/internal/module/billing/entity/wallet"
-	"github.com/perfect-panel/server/internal/module/billing/internal/billingtest"
-	"github.com/perfect-panel/server/internal/module/identity/entity/user"
-	logEntity "github.com/perfect-panel/server/internal/module/platform/entity/log"
+	dto "github.com/perfect-panel/backend/internal/module/billing/contract"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/wallet"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/billingtest"
+	"github.com/perfect-panel/backend/internal/module/identity/entity/user"
+	logEntity "github.com/perfect-panel/backend/internal/module/platform/entity/log"
 )
 
 // wallet seeds a wallet with every amount set.
@@ -517,5 +517,29 @@ func TestOrderReadsForTheSubscriptionModule(t *testing.T) {
 	details, err := f.svc.FindOrderDetails(ctx, o.Id)
 	if err != nil || len(details.SubOrders) != 1 || details.RefundBasis() != 1800 {
 		t.Fatalf("FindOrderDetails = %+v, %v; want the renewal in a basis of 1800", details, err)
+	}
+}
+
+func TestRefundAllocatesGiftAcrossSettledRenewals(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		request, cash, gift int64
+	}{{"partial gift", 300, 0, 300}, {"mixed", 550, 150, 400}, {"capped", 2000, 800, 400}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFacade(t)
+			buyer := f.h.User()
+			f.wallet(t, buyer.Id, 0, 0, 0)
+			parent := f.h.Order(&order.Order{UserId: buyer.Id, OrderNo: "parent", Type: order.TypeSubscribe, Status: order.StatusFinished, Amount: 500, GiftAmount: 100})
+			f.h.Order(&order.Order{UserId: buyer.Id, ParentId: parent.Id, OrderNo: "renew", Type: order.TypeRenewal, Status: order.StatusPaid, Amount: 300, GiftAmount: 300})
+			f.h.Order(&order.Order{UserId: buyer.Id, ParentId: parent.Id, OrderNo: "pending", Type: order.TypeRenewal, Status: order.StatusPending, GiftAmount: 200})
+			f.h.Order(&order.Order{UserId: buyer.Id, ParentId: parent.Id, OrderNo: "reset", Type: order.TypeResetTraffic, Status: order.StatusFinished, GiftAmount: 200})
+			if err := f.svc.SettleUnsubscribeRefund(t.Context(), buyer.Id, refundSubscription, parent.Id, tc.request); err != nil {
+				t.Fatal(err)
+			}
+			got := f.h.ReloadWallet(buyer.Id)
+			if got.Balance != tc.cash || got.GiftAmount != tc.gift {
+				t.Fatalf("cash/gift = %d/%d, want %d/%d", got.Balance, got.GiftAmount, tc.cash, tc.gift)
+			}
+		})
 	}
 }

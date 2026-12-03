@@ -17,8 +17,8 @@ import (
 	"testing"
 
 	"github.com/cloudwego/hertz/pkg/app/server"
-	appconfig "github.com/perfect-panel/server/internal/config"
-	"github.com/perfect-panel/server/pkg/xerr"
+	appconfig "github.com/perfect-panel/backend/internal/config"
+	"github.com/perfect-panel/backend/pkg/xerr"
 )
 
 var routeHandlerName = regexp.MustCompile(`^(.*)\.func[0-9]+$`)
@@ -62,8 +62,8 @@ func TestRegisterHandlers_routeInventory(t *testing.T) {
 	}
 
 	// Then
-	if len(routes) != 255 {
-		t.Fatalf("expected 251 routes, got %d", len(routes))
+	if len(routes) != 264 {
+		t.Fatalf("expected 264 routes, got %d", len(routes))
 	}
 	if !bytes.Equal([]byte(actual.String()), expected) {
 		t.Fatalf("route inventory differs from %s (rerun with -update to accept the change)\nactual:\n%s", routesGolden, actual.String())
@@ -186,7 +186,7 @@ func TestRegisterHandlers_configuredRoutes(t *testing.T) {
 	}{
 		{
 			name:           "empty-fallback",
-			wantRouteCount: 255,
+			wantRouteCount: 264,
 			present:        []string{"/v1/subscribe/config"},
 			absent:         []string{"/"},
 		},
@@ -195,7 +195,7 @@ func TestRegisterHandlers_configuredRoutes(t *testing.T) {
 			subscribe: appconfig.SubscribeConfig{
 				SubscribePath: "/custom/subscribe",
 			},
-			wantRouteCount: 255,
+			wantRouteCount: 264,
 			present:        []string{"/custom/subscribe"},
 			absent:         []string{"/v1/subscribe/config", "/"},
 		},
@@ -204,7 +204,7 @@ func TestRegisterHandlers_configuredRoutes(t *testing.T) {
 			subscribe: appconfig.SubscribeConfig{
 				PanDomain: false,
 			},
-			wantRouteCount: 255,
+			wantRouteCount: 264,
 			present:        []string{"/v1/subscribe/config"},
 			absent:         []string{"/"},
 		},
@@ -213,12 +213,12 @@ func TestRegisterHandlers_configuredRoutes(t *testing.T) {
 			subscribe: appconfig.SubscribeConfig{
 				PanDomain: true,
 			},
-			wantRouteCount: 256,
+			wantRouteCount: 265,
 			present:        []string{"/v1/subscribe/config", "/"},
 		},
 		{
 			name:           "edge-manifest-enabled",
-			wantRouteCount: 256,
+			wantRouteCount: 265,
 			present:        []string{"/v1/subscribe/config", "/api/edge/v1/manifest"},
 		},
 	}

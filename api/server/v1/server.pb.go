@@ -7,12 +7,13 @@
 package serverv1
 
 import (
-	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
-	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
-	structpb "google.golang.org/protobuf/types/known/structpb"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
+
+	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
+	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
+	structpb "google.golang.org/protobuf/types/known/structpb"
 )
 
 const (
@@ -223,11 +224,14 @@ func (x *PushUserTrafficRequest) GetTraffic() []*UserTraffic {
 }
 
 type PushServerStatusRequest struct {
-	state     protoimpl.MessageState `protogen:"open.v1"`
-	Cpu       float64                `protobuf:"fixed64,1,opt,name=cpu,proto3" json:"cpu,omitempty"`
-	Mem       float64                `protobuf:"fixed64,2,opt,name=mem,proto3" json:"mem,omitempty"`
-	Disk      float64                `protobuf:"fixed64,3,opt,name=disk,proto3" json:"disk,omitempty"`
-	UpdatedAt int64                  `protobuf:"varint,4,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Tags 5 and 6 are existing fork version fields; listener tags must match ppanel-node.
+	ListenerRevision     int64             `protobuf:"varint,1001,opt,name=listener_revision,json=listenerRevision,proto3" json:"listener_revision,omitempty"`
+	ListenerCertificates map[string]string `protobuf:"bytes,1002,rep,name=listener_certificates,json=listenerCertificates,proto3" json:"listener_certificates,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Cpu                  float64           `protobuf:"fixed64,1,opt,name=cpu,proto3" json:"cpu,omitempty"`
+	Mem                  float64           `protobuf:"fixed64,2,opt,name=mem,proto3" json:"mem,omitempty"`
+	Disk                 float64           `protobuf:"fixed64,3,opt,name=disk,proto3" json:"disk,omitempty"`
+	UpdatedAt            int64             `protobuf:"varint,4,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
 	// version 是节点正在运行的版本；latest_version 是节点自己查到的上游最新版
 	// （让节点查，面板就不必访问外网）。两者都可能为空，不能当作必填。
 	// 【字段号必须和另一个仓库里的同名消息一致】见本文件顶部关于 wire 兼容的说明。
@@ -265,6 +269,20 @@ func (x *PushServerStatusRequest) ProtoReflect() protoreflect.Message {
 // Deprecated: Use PushServerStatusRequest.ProtoReflect.Descriptor instead.
 func (*PushServerStatusRequest) Descriptor() ([]byte, []int) {
 	return file_api_server_v1_server_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *PushServerStatusRequest) GetListenerRevision() int64 {
+	if x != nil {
+		return x.ListenerRevision
+	}
+	return 0
+}
+
+func (x *PushServerStatusRequest) GetListenerCertificates() map[string]string {
+	if x != nil {
+		return x.ListenerCertificates
+	}
+	return nil
 }
 
 func (x *PushServerStatusRequest) GetCpu() float64 {
@@ -1214,6 +1232,8 @@ type ServerProtocol struct {
 	CertMode                string                 `protobuf:"bytes,63,opt,name=cert_mode,json=certMode,proto3" json:"cert_mode,omitempty"`
 	CertDnsProvider         string                 `protobuf:"bytes,64,opt,name=cert_dns_provider,json=certDnsProvider,proto3" json:"cert_dns_provider,omitempty"`
 	CertDnsEnv              string                 `protobuf:"bytes,65,opt,name=cert_dns_env,json=certDnsEnv,proto3" json:"cert_dns_env,omitempty"`
+	ListenerId              string                 `protobuf:"bytes,66,opt,name=listener_id,json=listenerId,proto3" json:"listener_id,omitempty"`
+	CertificateSlot         string                 `protobuf:"bytes,67,opt,name=certificate_slot,json=certificateSlot,proto3" json:"certificate_slot,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
@@ -1703,6 +1723,20 @@ func (x *ServerProtocol) GetCertDnsEnv() string {
 	return ""
 }
 
+func (x *ServerProtocol) GetListenerId() string {
+	if x != nil {
+		return x.ListenerId
+	}
+	return ""
+}
+
+func (x *ServerProtocol) GetCertificateSlot() string {
+	if x != nil {
+		return x.CertificateSlot
+	}
+	return ""
+}
+
 // QueryServerProtocolConfigData is the strongly typed data payload returned
 // by GET /v2/server/{server_id}.
 type QueryServerProtocolConfigData struct {
@@ -1715,6 +1749,7 @@ type QueryServerProtocolConfigData struct {
 	Block                  []string               `protobuf:"bytes,6,rep,name=block,proto3" json:"block,omitempty"`
 	Outbound               []*Outbound            `protobuf:"bytes,7,rep,name=outbound,proto3" json:"outbound,omitempty"`
 	Protocols              []*ServerProtocol      `protobuf:"bytes,8,rep,name=protocols,proto3" json:"protocols,omitempty"`
+	ListenerRevision       int64                  `protobuf:"varint,1001,opt,name=listener_revision,json=listenerRevision,proto3" json:"listener_revision,omitempty"`
 	Total                  int64                  `protobuf:"varint,9,opt,name=total,proto3" json:"total,omitempty"`
 	// target_version 是控制台希望该节点运行的版本，空串表示不干预。
 	// 【必须同时存在于 JSON 和 protobuf 两条路径】节点拉配置时无条件请求
@@ -1811,6 +1846,13 @@ func (x *QueryServerProtocolConfigData) GetProtocols() []*ServerProtocol {
 	return nil
 }
 
+func (x *QueryServerProtocolConfigData) GetListenerRevision() int64 {
+	if x != nil {
+		return x.ListenerRevision
+	}
+	return 0
+}
+
 func (x *QueryServerProtocolConfigData) GetTotal() int64 {
 	if x != nil {
 		return x.Total
@@ -1885,6 +1927,275 @@ func (x *QueryServerProtocolConfigResponse) GetData() *QueryServerProtocolConfig
 	return nil
 }
 
+// Global device counts are keyed by subscription ID, as in ServerUser.id.
+type ServerAliveListData struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Alive         map[int64]int64        `protobuf:"bytes,1,rep,name=alive,proto3" json:"alive,omitempty" protobuf_key:"varint,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ServerAliveListData) Reset() {
+	*x = ServerAliveListData{}
+	mi := &file_api_server_v1_server_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServerAliveListData) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServerAliveListData) ProtoMessage() {}
+
+func (x *ServerAliveListData) ProtoReflect() protoreflect.Message {
+	mi := &file_api_server_v1_server_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServerAliveListData.ProtoReflect.Descriptor instead.
+func (*ServerAliveListData) Descriptor() ([]byte, []int) {
+	return file_api_server_v1_server_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *ServerAliveListData) GetAlive() map[int64]int64 {
+	if x != nil {
+		return x.Alive
+	}
+	return nil
+}
+
+type GetServerAliveListResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Code          uint32                 `protobuf:"varint,1,opt,name=code,proto3" json:"code,omitempty"`
+	Message       string                 `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+	Data          *ServerAliveListData   `protobuf:"bytes,3,opt,name=data,proto3" json:"data,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetServerAliveListResponse) Reset() {
+	*x = GetServerAliveListResponse{}
+	mi := &file_api_server_v1_server_proto_msgTypes[18]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetServerAliveListResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetServerAliveListResponse) ProtoMessage() {}
+
+func (x *GetServerAliveListResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_server_v1_server_proto_msgTypes[18]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetServerAliveListResponse.ProtoReflect.Descriptor instead.
+func (*GetServerAliveListResponse) Descriptor() ([]byte, []int) {
+	return file_api_server_v1_server_proto_rawDescGZIP(), []int{18}
+}
+
+func (x *GetServerAliveListResponse) GetCode() uint32 {
+	if x != nil {
+		return x.Code
+	}
+	return 0
+}
+
+func (x *GetServerAliveListResponse) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *GetServerAliveListResponse) GetData() *ServerAliveListData {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
+type ClaimServerDeviceRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	UserId        int64                  `protobuf:"varint,1,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
+	Ip            string                 `protobuf:"bytes,2,opt,name=ip,proto3" json:"ip,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ClaimServerDeviceRequest) Reset() {
+	*x = ClaimServerDeviceRequest{}
+	mi := &file_api_server_v1_server_proto_msgTypes[19]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ClaimServerDeviceRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClaimServerDeviceRequest) ProtoMessage() {}
+
+func (x *ClaimServerDeviceRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_server_v1_server_proto_msgTypes[19]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClaimServerDeviceRequest.ProtoReflect.Descriptor instead.
+func (*ClaimServerDeviceRequest) Descriptor() ([]byte, []int) {
+	return file_api_server_v1_server_proto_rawDescGZIP(), []int{19}
+}
+
+func (x *ClaimServerDeviceRequest) GetUserId() int64 {
+	if x != nil {
+		return x.UserId
+	}
+	return 0
+}
+
+func (x *ClaimServerDeviceRequest) GetIp() string {
+	if x != nil {
+		return x.Ip
+	}
+	return ""
+}
+
+type ServerDeviceClaimData struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Allowed       bool                   `protobuf:"varint,1,opt,name=allowed,proto3" json:"allowed,omitempty"`
+	TtlSeconds    int64                  `protobuf:"varint,2,opt,name=ttl_seconds,json=ttlSeconds,proto3" json:"ttl_seconds,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ServerDeviceClaimData) Reset() {
+	*x = ServerDeviceClaimData{}
+	mi := &file_api_server_v1_server_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ServerDeviceClaimData) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ServerDeviceClaimData) ProtoMessage() {}
+
+func (x *ServerDeviceClaimData) ProtoReflect() protoreflect.Message {
+	mi := &file_api_server_v1_server_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ServerDeviceClaimData.ProtoReflect.Descriptor instead.
+func (*ServerDeviceClaimData) Descriptor() ([]byte, []int) {
+	return file_api_server_v1_server_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *ServerDeviceClaimData) GetAllowed() bool {
+	if x != nil {
+		return x.Allowed
+	}
+	return false
+}
+
+func (x *ServerDeviceClaimData) GetTtlSeconds() int64 {
+	if x != nil {
+		return x.TtlSeconds
+	}
+	return 0
+}
+
+type ClaimServerDeviceResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Code          uint32                 `protobuf:"varint,1,opt,name=code,proto3" json:"code,omitempty"`
+	Message       string                 `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
+	Data          *ServerDeviceClaimData `protobuf:"bytes,3,opt,name=data,proto3" json:"data,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ClaimServerDeviceResponse) Reset() {
+	*x = ClaimServerDeviceResponse{}
+	mi := &file_api_server_v1_server_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ClaimServerDeviceResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClaimServerDeviceResponse) ProtoMessage() {}
+
+func (x *ClaimServerDeviceResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_server_v1_server_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClaimServerDeviceResponse.ProtoReflect.Descriptor instead.
+func (*ClaimServerDeviceResponse) Descriptor() ([]byte, []int) {
+	return file_api_server_v1_server_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *ClaimServerDeviceResponse) GetCode() uint32 {
+	if x != nil {
+		return x.Code
+	}
+	return 0
+}
+
+func (x *ClaimServerDeviceResponse) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *ClaimServerDeviceResponse) GetData() *ServerDeviceClaimData {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
 var File_api_server_v1_server_proto protoreflect.FileDescriptor
 
 const file_api_server_v1_server_proto_rawDesc = "" +
@@ -1901,15 +2212,20 @@ const file_api_server_v1_server_proto_rawDesc = "" +
 	"\x06upload\x18\x02 \x01(\x03R\x06upload\x12\x1a\n" +
 	"\bdownload\x18\x03 \x01(\x03R\bdownload\"Q\n" +
 	"\x16PushUserTrafficRequest\x127\n" +
-	"\atraffic\x18\x01 \x03(\v2\x1d.ppanel.server.v1.UserTrafficR\atraffic\"\xb1\x01\n" +
-	"\x17PushServerStatusRequest\x12\x10\n" +
+	"\atraffic\x18\x01 \x03(\v2\x1d.ppanel.server.v1.UserTrafficR\atraffic\"\xa3\x03\n" +
+	"\x17PushServerStatusRequest\x12,\n" +
+	"\x11listener_revision\x18\xe9\a \x01(\x03R\x10listenerRevision\x12y\n" +
+	"\x15listener_certificates\x18\xea\a \x03(\v2C.ppanel.server.v1.PushServerStatusRequest.ListenerCertificatesEntryR\x14listenerCertificates\x12\x10\n" +
 	"\x03cpu\x18\x01 \x01(\x01R\x03cpu\x12\x10\n" +
 	"\x03mem\x18\x02 \x01(\x01R\x03mem\x12\x12\n" +
 	"\x04disk\x18\x03 \x01(\x01R\x04disk\x12\x1d\n" +
 	"\n" +
 	"updated_at\x18\x04 \x01(\x03R\tupdatedAt\x12\x18\n" +
 	"\aversion\x18\x05 \x01(\tR\aversion\x12%\n" +
-	"\x0elatest_version\x18\x06 \x01(\tR\rlatestVersion\"6\n" +
+	"\x0elatest_version\x18\x06 \x01(\tR\rlatestVersion\x1aG\n" +
+	"\x19ListenerCertificatesEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"6\n" +
 	"\x06Result\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\rR\x04code\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\"W\n" +
@@ -1993,7 +2309,7 @@ const file_api_server_v1_server_proto_rawDesc = "" +
 	"\bspider_x\x18& \x01(\tR\aspiderX\x12\x1a\n" +
 	"\bsettings\x18' \x01(\tR\bsettings\x12'\n" +
 	"\x0fstream_settings\x18( \x01(\tR\x0estreamSettings\x12\x14\n" +
-	"\x05rules\x18) \x03(\tR\x05rules\"\xe7\x11\n" +
+	"\x05rules\x18) \x03(\tR\x05rules\"\xb3\x12\n" +
 	"\x0eServerProtocol\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12\x12\n" +
 	"\x04port\x18\x02 \x01(\rR\x04port\x12\x18\n" +
@@ -2071,7 +2387,10 @@ const file_api_server_v1_server_proto_rawDesc = "" +
 	"\tcert_mode\x18? \x01(\tR\bcertMode\x12*\n" +
 	"\x11cert_dns_provider\x18@ \x01(\tR\x0fcertDnsProvider\x12 \n" +
 	"\fcert_dns_env\x18A \x01(\tR\n" +
-	"certDnsEnv\"\xc0\x03\n" +
+	"certDnsEnv\x12\x1f\n" +
+	"\vlistener_id\x18B \x01(\tR\n" +
+	"listenerId\x12)\n" +
+	"\x10certificate_slot\x18C \x01(\tR\x0fcertificateSlot\"\xee\x03\n" +
 	"\x1dQueryServerProtocolConfigData\x128\n" +
 	"\x18traffic_report_threshold\x18\x01 \x01(\x03R\x16trafficReportThreshold\x12#\n" +
 	"\rpush_interval\x18\x02 \x01(\x03R\fpushInterval\x12#\n" +
@@ -2081,14 +2400,36 @@ const file_api_server_v1_server_proto_rawDesc = "" +
 	"\x03dns\x18\x05 \x03(\v2\x1d.ppanel.server.v1.DNSResolverR\x03dns\x12\x14\n" +
 	"\x05block\x18\x06 \x03(\tR\x05block\x126\n" +
 	"\boutbound\x18\a \x03(\v2\x1a.ppanel.server.v1.OutboundR\boutbound\x12>\n" +
-	"\tprotocols\x18\b \x03(\v2 .ppanel.server.v1.ServerProtocolR\tprotocols\x12\x14\n" +
+	"\tprotocols\x18\b \x03(\v2 .ppanel.server.v1.ServerProtocolR\tprotocols\x12,\n" +
+	"\x11listener_revision\x18\xe9\a \x01(\x03R\x10listenerRevision\x12\x14\n" +
 	"\x05total\x18\t \x01(\x03R\x05total\x12%\n" +
 	"\x0etarget_version\x18\n" +
 	" \x01(\tR\rtargetVersion\"\x96\x01\n" +
 	"!QueryServerProtocolConfigResponse\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\rR\x04code\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12C\n" +
-	"\x04data\x18\x03 \x01(\v2/.ppanel.server.v1.QueryServerProtocolConfigDataR\x04dataB8Z6github.com/perfect-panel/server/api/server/v1;serverv1b\x06proto3"
+	"\x04data\x18\x03 \x01(\v2/.ppanel.server.v1.QueryServerProtocolConfigDataR\x04data\"\x97\x01\n" +
+	"\x13ServerAliveListData\x12F\n" +
+	"\x05alive\x18\x01 \x03(\v20.ppanel.server.v1.ServerAliveListData.AliveEntryR\x05alive\x1a8\n" +
+	"\n" +
+	"AliveEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\x03R\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\x85\x01\n" +
+	"\x1aGetServerAliveListResponse\x12\x12\n" +
+	"\x04code\x18\x01 \x01(\rR\x04code\x12\x18\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\x129\n" +
+	"\x04data\x18\x03 \x01(\v2%.ppanel.server.v1.ServerAliveListDataR\x04data\"C\n" +
+	"\x18ClaimServerDeviceRequest\x12\x17\n" +
+	"\auser_id\x18\x01 \x01(\x03R\x06userId\x12\x0e\n" +
+	"\x02ip\x18\x02 \x01(\tR\x02ip\"R\n" +
+	"\x15ServerDeviceClaimData\x12\x18\n" +
+	"\aallowed\x18\x01 \x01(\bR\aallowed\x12\x1f\n" +
+	"\vttl_seconds\x18\x02 \x01(\x03R\n" +
+	"ttlSeconds\"\x86\x01\n" +
+	"\x19ClaimServerDeviceResponse\x12\x12\n" +
+	"\x04code\x18\x01 \x01(\rR\x04code\x12\x18\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\x12;\n" +
+	"\x04data\x18\x03 \x01(\v2'.ppanel.server.v1.ServerDeviceClaimDataR\x04dataB9Z7github.com/perfect-panel/backend/api/server/v1;serverv1b\x06proto3"
 
 var (
 	file_api_server_v1_server_proto_rawDescOnce sync.Once
@@ -2102,7 +2443,7 @@ func file_api_server_v1_server_proto_rawDescGZIP() []byte {
 	return file_api_server_v1_server_proto_rawDescData
 }
 
-var file_api_server_v1_server_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
+var file_api_server_v1_server_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_api_server_v1_server_proto_goTypes = []any{
 	(*OnlineUser)(nil),                        // 0: ppanel.server.v1.OnlineUser
 	(*PushOnlineUsersRequest)(nil),            // 1: ppanel.server.v1.PushOnlineUsersRequest
@@ -2121,28 +2462,39 @@ var file_api_server_v1_server_proto_goTypes = []any{
 	(*ServerProtocol)(nil),                    // 14: ppanel.server.v1.ServerProtocol
 	(*QueryServerProtocolConfigData)(nil),     // 15: ppanel.server.v1.QueryServerProtocolConfigData
 	(*QueryServerProtocolConfigResponse)(nil), // 16: ppanel.server.v1.QueryServerProtocolConfigResponse
-	(*structpb.Struct)(nil),                   // 17: google.protobuf.Struct
-	(*structpb.Value)(nil),                    // 18: google.protobuf.Value
+	(*ServerAliveListData)(nil),               // 17: ppanel.server.v1.ServerAliveListData
+	(*GetServerAliveListResponse)(nil),        // 18: ppanel.server.v1.GetServerAliveListResponse
+	(*ClaimServerDeviceRequest)(nil),          // 19: ppanel.server.v1.ClaimServerDeviceRequest
+	(*ServerDeviceClaimData)(nil),             // 20: ppanel.server.v1.ServerDeviceClaimData
+	(*ClaimServerDeviceResponse)(nil),         // 21: ppanel.server.v1.ClaimServerDeviceResponse
+	nil,                                       // 22: ppanel.server.v1.PushServerStatusRequest.ListenerCertificatesEntry
+	nil,                                       // 23: ppanel.server.v1.ServerAliveListData.AliveEntry
+	(*structpb.Struct)(nil),                   // 24: google.protobuf.Struct
+	(*structpb.Value)(nil),                    // 25: google.protobuf.Value
 }
 var file_api_server_v1_server_proto_depIdxs = []int32{
 	0,  // 0: ppanel.server.v1.PushOnlineUsersRequest.users:type_name -> ppanel.server.v1.OnlineUser
 	2,  // 1: ppanel.server.v1.PushUserTrafficRequest.traffic:type_name -> ppanel.server.v1.UserTraffic
-	6,  // 2: ppanel.server.v1.ServerConfigData.basic:type_name -> ppanel.server.v1.ServerBasic
-	17, // 3: ppanel.server.v1.ServerConfigData.config:type_name -> google.protobuf.Struct
-	7,  // 4: ppanel.server.v1.GetServerConfigResponse.data:type_name -> ppanel.server.v1.ServerConfigData
-	9,  // 5: ppanel.server.v1.ServerUserListData.users:type_name -> ppanel.server.v1.ServerUser
-	10, // 6: ppanel.server.v1.GetServerUserListResponse.data:type_name -> ppanel.server.v1.ServerUserListData
-	18, // 7: ppanel.server.v1.Outbound.plugin_options:type_name -> google.protobuf.Value
-	18, // 8: ppanel.server.v1.ServerProtocol.plugin_options:type_name -> google.protobuf.Value
-	12, // 9: ppanel.server.v1.QueryServerProtocolConfigData.dns:type_name -> ppanel.server.v1.DNSResolver
-	13, // 10: ppanel.server.v1.QueryServerProtocolConfigData.outbound:type_name -> ppanel.server.v1.Outbound
-	14, // 11: ppanel.server.v1.QueryServerProtocolConfigData.protocols:type_name -> ppanel.server.v1.ServerProtocol
-	15, // 12: ppanel.server.v1.QueryServerProtocolConfigResponse.data:type_name -> ppanel.server.v1.QueryServerProtocolConfigData
-	13, // [13:13] is the sub-list for method output_type
-	13, // [13:13] is the sub-list for method input_type
-	13, // [13:13] is the sub-list for extension type_name
-	13, // [13:13] is the sub-list for extension extendee
-	0,  // [0:13] is the sub-list for field type_name
+	22, // 2: ppanel.server.v1.PushServerStatusRequest.listener_certificates:type_name -> ppanel.server.v1.PushServerStatusRequest.ListenerCertificatesEntry
+	6,  // 3: ppanel.server.v1.ServerConfigData.basic:type_name -> ppanel.server.v1.ServerBasic
+	24, // 4: ppanel.server.v1.ServerConfigData.config:type_name -> google.protobuf.Struct
+	7,  // 5: ppanel.server.v1.GetServerConfigResponse.data:type_name -> ppanel.server.v1.ServerConfigData
+	9,  // 6: ppanel.server.v1.ServerUserListData.users:type_name -> ppanel.server.v1.ServerUser
+	10, // 7: ppanel.server.v1.GetServerUserListResponse.data:type_name -> ppanel.server.v1.ServerUserListData
+	25, // 8: ppanel.server.v1.Outbound.plugin_options:type_name -> google.protobuf.Value
+	25, // 9: ppanel.server.v1.ServerProtocol.plugin_options:type_name -> google.protobuf.Value
+	12, // 10: ppanel.server.v1.QueryServerProtocolConfigData.dns:type_name -> ppanel.server.v1.DNSResolver
+	13, // 11: ppanel.server.v1.QueryServerProtocolConfigData.outbound:type_name -> ppanel.server.v1.Outbound
+	14, // 12: ppanel.server.v1.QueryServerProtocolConfigData.protocols:type_name -> ppanel.server.v1.ServerProtocol
+	15, // 13: ppanel.server.v1.QueryServerProtocolConfigResponse.data:type_name -> ppanel.server.v1.QueryServerProtocolConfigData
+	23, // 14: ppanel.server.v1.ServerAliveListData.alive:type_name -> ppanel.server.v1.ServerAliveListData.AliveEntry
+	17, // 15: ppanel.server.v1.GetServerAliveListResponse.data:type_name -> ppanel.server.v1.ServerAliveListData
+	20, // 16: ppanel.server.v1.ClaimServerDeviceResponse.data:type_name -> ppanel.server.v1.ServerDeviceClaimData
+	17, // [17:17] is the sub-list for method output_type
+	17, // [17:17] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_api_server_v1_server_proto_init() }
@@ -2156,7 +2508,7 @@ func file_api_server_v1_server_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_server_v1_server_proto_rawDesc), len(file_api_server_v1_server_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   17,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

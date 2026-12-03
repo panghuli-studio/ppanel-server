@@ -8,20 +8,22 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hibiken/asynq"
-	"github.com/perfect-panel/server/internal/infra/taskqueue"
-	"github.com/perfect-panel/server/internal/module/billing"
-	orderEntity "github.com/perfect-panel/server/internal/module/billing/entity/order"
-	walletEntity "github.com/perfect-panel/server/internal/module/billing/entity/wallet"
-	userEntity "github.com/perfect-panel/server/internal/module/identity/entity/user"
-	trafficEntity "github.com/perfect-panel/server/internal/module/network/entity/traffic"
-	inboxEntity "github.com/perfect-panel/server/internal/module/platform/entity/inbox"
-	logEntity "github.com/perfect-panel/server/internal/module/platform/entity/log"
-	"github.com/perfect-panel/server/internal/module/subscription"
-	"github.com/perfect-panel/server/internal/module/subscription/entity/entitlement"
-	subscribeEntity "github.com/perfect-panel/server/internal/module/subscription/entity/subscribe"
-	"github.com/perfect-panel/server/internal/module/subscription/entity/usersub"
-	"github.com/perfect-panel/server/internal/repository"
+	"github.com/perfect-panel/backend/internal/repository/kernel"
+
+	"github.com/pars-aria-labs/asynq"
+	"github.com/perfect-panel/backend/internal/infra/taskqueue"
+	"github.com/perfect-panel/backend/internal/module/billing"
+	orderEntity "github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	walletEntity "github.com/perfect-panel/backend/internal/module/billing/entity/wallet"
+	userEntity "github.com/perfect-panel/backend/internal/module/identity/entity/user"
+	trafficEntity "github.com/perfect-panel/backend/internal/module/network/entity/traffic"
+	inboxEntity "github.com/perfect-panel/backend/internal/module/platform/entity/inbox"
+	logEntity "github.com/perfect-panel/backend/internal/module/platform/entity/log"
+	"github.com/perfect-panel/backend/internal/module/subscription"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/entitlement"
+	subscribeEntity "github.com/perfect-panel/backend/internal/module/subscription/entity/subscribe"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/usersub"
+	"github.com/perfect-panel/backend/internal/repository"
 	"gorm.io/gorm"
 )
 
@@ -152,6 +154,8 @@ func (r *activationPeriodRepo) InsertPeriod(_ context.Context, p *entitlement.Pe
 // activationInboxRepo keeps the inbox markers the activation stages record
 // to skip themselves on a replay.
 type activationInboxRepo struct {
+	kernel.TrafficReportReceipts
+
 	records map[string]*inboxEntity.Record
 }
 
@@ -711,6 +715,16 @@ func (*activationOrderRepo) QueryTotalUserCounts(context.Context) (int64, int64,
 func (*activationOrderRepo) SetPaymentTradeNoIfEmpty(context.Context, string, string) (bool, error) {
 	return false, errNotInScenario
 }
+func (*activationOrderRepo) ReservePaymentCapture(context.Context, string, string) (bool, error) {
+	panic("unexpected payment capture")
+}
+
+func (*activationOrderRepo) BeginPaymentSession(context.Context, string) (bool, error) {
+	return false, errNotInScenario
+}
+func (*activationOrderRepo) CompletePaymentSession(context.Context, string, string, string) (bool, error) {
+	return false, errNotInScenario
+}
 func (*activationOrderRepo) Update(context.Context, *orderEntity.Order) error {
 	return errNotInScenario
 }
@@ -875,8 +889,8 @@ func (*activationSubscribeRepo) QueryResetCycleSubscribeIds(context.Context, int
 func (*activationSubscribeRepo) QuerySubscribeMinSortByIds(context.Context, []int64) (int64, error) {
 	return 0, errNotInScenario
 }
-func (*activationSubscribeRepo) ReserveInventory(context.Context, int64) (bool, error) {
-	return false, errNotInScenario
+func (*activationSubscribeRepo) ReserveInventory(context.Context, int64) (repository.InventoryReservation, error) {
+	return repository.InventoryUnavailable, errNotInScenario
 }
 func (*activationSubscribeRepo) RestoreInventory(context.Context, int64) error {
 	return errNotInScenario

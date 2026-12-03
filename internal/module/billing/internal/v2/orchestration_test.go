@@ -7,14 +7,14 @@ import (
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/perfect-panel/server/internal/auth/token"
-	"github.com/perfect-panel/server/internal/auth/usersession"
-	"github.com/perfect-panel/server/internal/config"
-	dto "github.com/perfect-panel/server/internal/module/billing/contract"
-	"github.com/perfect-panel/server/internal/module/billing/entity/order"
-	"github.com/perfect-panel/server/internal/module/billing/internal/portal"
-	"github.com/perfect-panel/server/internal/module/identity/entity/user"
-	"github.com/perfect-panel/server/pkg/xerr"
+	"github.com/perfect-panel/backend/internal/auth/token"
+	"github.com/perfect-panel/backend/internal/auth/usersession"
+	"github.com/perfect-panel/backend/internal/config"
+	dto "github.com/perfect-panel/backend/internal/module/billing/contract"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/portal"
+	"github.com/perfect-panel/backend/internal/module/identity/entity/user"
+	"github.com/perfect-panel/backend/pkg/xerr"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
@@ -328,5 +328,23 @@ func TestValidateV2CreateRequestRejectsWrongOrderTypeFields(t *testing.T) {
 		"missing payment":          {&dto.V2CreateOrderRequest{Type: v2OrderTypeRecharge, Amount: 100}, &user.User{Id: 1}},
 	} {
 		t.Run(name, func(t *testing.T) { assertCode(t, validateV2CreateRequest(tt.req, tt.user), xerr.InvalidParams) })
+	}
+}
+
+func TestLegacyWalletPurchase(t *testing.T) {
+	buyer := &user.User{Id: 17}
+	req := &dto.V2CreateOrderRequest{Type: "renewal", UserSubscribeID: 4, Quantity: 1, PaymentID: -1}
+	if err := validateOrderFields(req, buyer, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateV2CreateRequest(req, buyer); err == nil {
+		t.Fatal("legacy method accepted by native V2 endpoint")
+	}
+	if err := validateOrderFields(req, nil, true); err == nil {
+		t.Fatal("anonymous wallet purchase accepted")
+	}
+	req = &dto.V2CreateOrderRequest{Type: "recharge", Amount: 100, PaymentID: -1}
+	if err := validateOrderFields(req, buyer, true); err == nil {
+		t.Fatal("wallet-funded recharge accepted")
 	}
 }

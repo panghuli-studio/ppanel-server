@@ -1,4 +1,5 @@
-// Package trafficagg is the network module's traffic pipeline. Node reports
+// Package trafficagg is the network module's traffic pipeline. Identified
+// reports have durable SQL receipts. Legacy node reports
 // accumulate in per-minute Redis buckets; a scheduled flush bills each bucket
 // to the subscriptions' usage and writes the traffic log, retrying a failed
 // bucket until it moves to the dead letters, which the flush replays with a
@@ -15,11 +16,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/perfect-panel/server/internal/module/network/entity/node"
-	trafficEntity "github.com/perfect-panel/server/internal/module/network/entity/traffic"
-	"github.com/perfect-panel/server/internal/module/subscription"
-	"github.com/perfect-panel/server/pkg/logger"
-	"github.com/perfect-panel/server/pkg/timeutil"
+	"github.com/perfect-panel/backend/internal/module/network/entity/node"
+	trafficEntity "github.com/perfect-panel/backend/internal/module/network/entity/traffic"
+	"github.com/perfect-panel/backend/internal/module/platform/entity/inbox"
+	"github.com/perfect-panel/backend/internal/module/subscription"
+	"github.com/perfect-panel/backend/pkg/logger"
+	"github.com/perfect-panel/backend/pkg/timeutil"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -59,6 +61,60 @@ const (
 	droppedSIDLogLimit       = 20
 )
 
+// Claim an aggregate or drop a stale index entry atomically with respect to report writes.
+var claimBucket = redis.NewScript(`
+	if redis.call("EXISTS", KEYS[3]) == 1 then return 2 end
+	if redis.call("EXISTS", KEYS[2]) == 1 then return 1 end
+	if redis.call("EXISTS", KEYS[1]) == 0 then
+		redis.call("ZREM", KEYS[4], ARGV[1])
+		return 0
+	end
+	redis.call("RENAMENX", KEYS[1], KEYS[2])
+	return 1
+`)
+
+// A late report re-created the aggregate and needs the old index entry until
+// it can be handed off. AddReportAt re-indexes writes that arrive after this check.
+var unindexIfEmpty = redis.NewScript(`
+	if redis.call("EXISTS", KEYS[1]) == 0 then
+		return redis.call("ZREM", KEYS[2], ARGV[1])
+	end
+	return 0
+`)
+
+// Register the destination before moving the data. If the client loses the
+// reply, the next flush finds the fresh suffix and uses its durable inbox ID.
+var reindexStraggler = redis.NewScript(`
+	if redis.call("EXISTS", KEYS[1]) == 0 then return 0 end
+	if redis.call("EXISTS", KEYS[2]) == 1 then
+		return redis.error_reply("reissued processing bucket already exists")
+	end
+	redis.call("ZADD", KEYS[3], ARGV[1], ARGV[2])
+	redis.call("RENAMENX", KEYS[1], KEYS[2])
+	redis.call("ZREM", KEYS[3], ARGV[3])
+	return 1
+`)
+
+// Park the processing hash, its replay metadata, and its index together. The
+// index stores the logical destination name; Redis commands operate on KEYS.
+// ARGV after the two TTLs contains the remaining metadata field/value pairs.
+var parkBucket = redis.NewScript(`
+	local fields = redis.call("HLEN", KEYS[1])
+	if fields == 0 then return 0 end
+	if redis.call("EXISTS", KEYS[2], KEYS[3]) > 0 then return -1 end
+	redis.call("ZADD", KEYS[4], ARGV[3], ARGV[2])
+	redis.call("HSET", KEYS[3], "bucket", ARGV[1], "deadletter_key", ARGV[2],
+		"field_count", fields, "replay_attempts", 0, unpack(ARGV, 6))
+	redis.call("RENAMENX", KEYS[1], KEYS[2])
+	redis.call("EXPIRE", KEYS[2], ARGV[4])
+	redis.call("EXPIRE", KEYS[3], ARGV[4])
+	redis.call("EXPIRE", KEYS[4], ARGV[4])
+	redis.call("SET", KEYS[5], "1", "EX", ARGV[5])
+	redis.call("DEL", KEYS[6])
+	if redis.call("EXISTS", KEYS[7]) == 0 then redis.call("ZREM", KEYS[8], ARGV[1]) end
+	return fields
+`)
+
 // MaxReportedTraffic bounds the bytes (upload plus download) one traffic
 // report may attribute to one subscription. No node carries that much for a
 // single user between two reports (10 TiB is about 15 minutes at a sustained
@@ -87,6 +143,7 @@ type trafficKey struct {
 }
 
 type trafficDelta struct {
+	UserId      int64
 	ServerId    int64
 	SubscribeId int64
 	Upload      int64
@@ -97,9 +154,10 @@ type trafficDelta struct {
 // this pipeline through the network facade. Usage writes are performed by
 // the injected subscription service, not the store.
 type Deps struct {
-	Store Store
-	Usage subscription.TrafficUsage
-	Redis *redis.Client
+	Reports ReportStore
+	Store   Store
+	Usage   subscription.TrafficUsage
+	Redis   *redis.Client
 	// Subscriptions reads the owners of the subscriptions a bucket charges.
 	Subscriptions SubscriptionReader
 	// Multiplier returns the node traffic multiplier in effect at the given
@@ -153,34 +211,35 @@ func (a *Aggregator) AddReportAt(ctx context.Context, serverInfo *node.Server, p
 
 	pipe := a.deps.Redis.TxPipeline()
 	pipe.HSet(ctx, serverLastReportedKey, strconv.FormatInt(serverInfo.Id, 10), strconv.FormatInt(now.UnixMilli(), 10))
-
-	if len(logs) == 0 {
-		_, err := pipe.Exec(ctx)
-		return err
-	}
-
-	ratio, ok, err := protocolRatio(serverInfo, protocol)
+	deltas, err := a.admittedDeltas(ctx, serverInfo, protocol, logs, now)
 	if err != nil {
-		logger.WithContext(ctx).Error("[TrafficAggregator] Unmarshal protocols failed",
-			logger.Field("server_id", serverInfo.Id),
-			logger.Field("protocol", protocol),
-			logger.Field("error", err.Error()),
-		)
-		_, execErr := pipe.Exec(ctx)
-		return execErr
+		_, heartbeatErr := pipe.Exec(ctx)
+		return errors.Join(err, heartbeatErr)
 	}
-	if !ok {
-		logger.WithContext(ctx).Error("[TrafficAggregator] Protocol not found",
-			logger.Field("server_id", serverInfo.Id),
-			logger.Field("protocol", protocol),
-		)
-		_, execErr := pipe.Exec(ctx)
-		return execErr
-	}
-
 	minute := bucketMinute(now)
 	suffix := bucketSuffix(minute)
 	bucketKey := bucketPrefix + suffix
+	for _, d := range deltas {
+		pipe.HIncrBy(ctx, bucketKey, trafficField(d.ServerId, d.SubscribeId, trafficFieldDownload), d.Download)
+		pipe.HIncrBy(ctx, bucketKey, trafficField(d.ServerId, d.SubscribeId, trafficFieldUpload), d.Upload)
+	}
+	if len(deltas) > 0 {
+		pipe.Expire(ctx, bucketKey, bucketTTL)
+		pipe.ZAdd(ctx, bucketIndexKey, redis.Z{Score: float64(minute.Unix()), Member: suffix})
+	}
+	_, err = pipe.Exec(ctx)
+	return err
+}
+
+func (a *Aggregator) admittedDeltas(ctx context.Context, serverInfo *node.Server, protocol string, logs []UserTraffic, now time.Time) ([]trafficDelta, error) {
+	if len(logs) == 0 {
+		return nil, nil
+	}
+	ratio, ok, err := protocolRatio(serverInfo, protocol)
+	if err != nil || !ok {
+		logger.WithContext(ctx).Errorw("[TrafficAggregator] unusable protocol", logger.Field("server_id", serverInfo.Id), logger.Field("protocol", protocol), logger.Field("error", err))
+		return nil, nil
+	}
 	multiplier := float64(defaultTrafficMultiplier)
 	if a.deps.Multiplier != nil {
 		multiplier = float64(a.deps.Multiplier(now))
@@ -191,7 +250,7 @@ func (a *Aggregator) AddReportAt(ctx context.Context, serverInfo *node.Server, p
 	var invalid, unserved droppedEntries
 	scope := servedScope{resolve: a.deps.ServedSubscriptions}
 	reported := make(map[int64]int64, len(logs))
-	trafficOps := 0
+	deltas := make([]trafficDelta, 0, len(logs))
 	for _, item := range logs {
 		if item.SID <= 0 {
 			continue
@@ -206,15 +265,7 @@ func (a *Aggregator) AddReportAt(ctx context.Context, serverInfo *node.Server, p
 		}
 		serves, err := scope.serves(ctx, serverInfo.Id, protocol, item.SID)
 		if err != nil {
-			// Nothing can be attributed without the scope; the heartbeat is
-			// still recorded.
-			if _, execErr := pipe.Exec(ctx); execErr != nil {
-				logger.WithContext(ctx).Error("[TrafficAggregator] Record server report failed",
-					logger.Field("server_id", serverInfo.Id),
-					logger.Field("error", execErr.Error()),
-				)
-			}
-			return fmt.Errorf("resolve served subscriptions: %w", err)
+			return nil, fmt.Errorf("resolve served subscriptions: %w", err)
 		}
 		if !serves {
 			unserved.add(item.SID)
@@ -226,22 +277,10 @@ func (a *Aggregator) AddReportAt(ctx context.Context, serverInfo *node.Server, p
 			continue
 		}
 		reported[item.SID] += total
-		pipe.HIncrBy(ctx, bucketKey, trafficField(serverInfo.Id, item.SID, trafficFieldDownload), scaleTraffic(item.Download, ratio, multiplier))
-		pipe.HIncrBy(ctx, bucketKey, trafficField(serverInfo.Id, item.SID, trafficFieldUpload), scaleTraffic(item.Upload, ratio, multiplier))
-		trafficOps++
+		deltas = append(deltas, trafficDelta{ServerId: serverInfo.Id, SubscribeId: item.SID, Upload: scaleTraffic(item.Upload, ratio, multiplier), Download: scaleTraffic(item.Download, ratio, multiplier)})
 	}
 	logDropped(ctx, serverInfo.Id, protocol, invalid, unserved)
-
-	if trafficOps > 0 {
-		pipe.Expire(ctx, bucketKey, bucketTTL)
-		pipe.ZAdd(ctx, bucketIndexKey, redis.Z{
-			Score:  float64(minute.Unix()),
-			Member: suffix,
-		})
-	}
-
-	_, err = pipe.Exec(ctx)
-	return err
+	return deltas, nil
 }
 
 // scaleTraffic applies the protocol ratio and the multiplier to a reported
@@ -308,7 +347,15 @@ func logDropped(ctx context.Context, serverID int64, protocol string, invalid, u
 // returned together. A failed replay is only logged: the dead letter's own
 // backoff schedules its next attempt.
 func (a *Aggregator) FlushDueBuckets(ctx context.Context, now time.Time) error {
-	if a == nil || a.deps.Redis == nil {
+	if a == nil {
+		return errors.New("traffic aggregator is not initialized")
+	}
+	// Database-backed receipts can continue to settle during a Redis outage.
+	return errors.Join(a.flushRedisBuckets(ctx, now), a.flushIdentified(ctx, now))
+}
+
+func (a *Aggregator) flushRedisBuckets(ctx context.Context, now time.Time) error {
+	if a.deps.Redis == nil {
 		return errors.New("traffic aggregator is not initialized")
 	}
 
@@ -404,33 +451,18 @@ func (a *Aggregator) flushBucket(ctx context.Context, suffix string) error {
 	aggregateKey := bucketPrefix + suffix
 	processingKey := processingBucketPrefix + suffix
 	processedKey := processedBucketPrefix + suffix
-	processed, err := a.deps.Redis.Exists(ctx, processedKey).Result()
+	state, err := claimBucket.Run(ctx, a.deps.Redis, []string{aggregateKey, processingKey, processedKey, bucketIndexKey}, suffix).Int()
 	if err != nil {
 		return err
 	}
-	if processed > 0 {
+	switch state {
+	case 0: // empty
+		return nil
+	case 2: // already billed or parked
 		if err := a.cleanupBucket(ctx, suffix, processingKey); err != nil {
 			return err
 		}
 		return a.reissueStraggler(ctx, suffix)
-	}
-
-	exists, err := a.deps.Redis.Exists(ctx, processingKey).Result()
-	if err != nil {
-		return err
-	}
-	if exists == 0 {
-		renamed, err := a.deps.Redis.RenameNX(ctx, aggregateKey, processingKey).Result()
-		if err != nil {
-			if isNoSuchKey(err) {
-				_ = a.deps.Redis.ZRem(ctx, bucketIndexKey, suffix).Err()
-				return nil
-			}
-			return err
-		}
-		if !renamed {
-			return nil
-		}
 	}
 
 	values, err := a.deps.Redis.HGetAll(ctx, processingKey).Result()
@@ -456,7 +488,7 @@ func (a *Aggregator) flushBucket(ctx context.Context, suffix string) error {
 
 // reissueStraggler flushes, under a fresh suffix, an aggregate re-created
 // after its minute's flush took the original: a report whose write landed
-// between the take-over and the cleanup (which unindexed it), or after the
+// between the take-over and the cleanup, or after the
 // minute was spent. Under its own suffix the reissued bucket is a new key to
 // the idempotent inboxes, which know the original suffix as consumed, so
 // its traffic is billed rather than skipped as a replay.
@@ -476,18 +508,10 @@ func (a *Aggregator) reissueStraggler(ctx context.Context, suffix string) error 
 		return err
 	}
 	fresh := origin + reissueSeparator + strconv.FormatInt(sequence, 10)
-	renamed, err := a.deps.Redis.RenameNX(ctx, aggregateKey, processingBucketPrefix+fresh).Result()
-	if err != nil {
-		if isNoSuchKey(err) {
-			// Another replica reissued it first.
-			return nil
-		}
-		return err
-	}
-	if !renamed {
-		return fmt.Errorf("reissued bucket %s already exists", fresh)
-	}
-	if err := a.deps.Redis.ZAdd(ctx, bucketIndexKey, redis.Z{Score: bucketScore(origin), Member: fresh}).Err(); err != nil {
+	moved, err := reindexStraggler.Run(ctx, a.deps.Redis,
+		[]string{aggregateKey, processingBucketPrefix + fresh, bucketIndexKey},
+		bucketScore(origin), fresh, suffix).Bool()
+	if err != nil || !moved {
 		return err
 	}
 	logger.WithContext(ctx).Infow("[TrafficAggregator] Reissued a bucket re-created after its flush",
@@ -497,14 +521,10 @@ func (a *Aggregator) reissueStraggler(ctx context.Context, suffix string) error 
 	return a.flushBucket(ctx, fresh)
 }
 
-func isNoSuchKey(err error) bool {
-	return errors.Is(err, redis.Nil) || strings.Contains(err.Error(), "no such key")
-}
-
 func (a *Aggregator) cleanupBucket(ctx context.Context, suffix, processingKey string) error {
 	pipe := a.deps.Redis.TxPipeline()
 	pipe.Del(ctx, processingKey)
-	pipe.ZRem(ctx, bucketIndexKey, suffix)
+	unindexIfEmpty.Eval(ctx, pipe, []string{bucketPrefix + suffix, bucketIndexKey}, suffix)
 	pipe.Del(ctx, bucketFailureKey(suffix))
 	_, err := pipe.Exec(ctx)
 	return err
@@ -514,7 +534,7 @@ func (a *Aggregator) markBucketProcessedAndCleanup(ctx context.Context, suffix, 
 	pipe := a.deps.Redis.TxPipeline()
 	pipe.Set(ctx, processedKey, "1", bucketTTL)
 	pipe.Del(ctx, processingKey)
-	pipe.ZRem(ctx, bucketIndexKey, suffix)
+	unindexIfEmpty.Eval(ctx, pipe, []string{bucketPrefix + suffix, bucketIndexKey}, suffix)
 	pipe.Del(ctx, bucketFailureKey(suffix))
 	_, err := pipe.Exec(ctx)
 	return err
@@ -550,75 +570,34 @@ func (a *Aggregator) recordBucketFlushFailure(ctx context.Context, suffix string
 // suffix skips through the inboxes. Its first replay is due after the base
 // wait.
 func (a *Aggregator) moveBucketToDeadLetter(ctx context.Context, suffix, processingKey string, failures int64, cause error) error {
-	fieldCount, _ := a.deps.Redis.HLen(ctx, processingKey).Result()
-	deadLetterKey, err := a.renameProcessingBucketToDeadLetter(ctx, suffix, processingKey)
-	if err != nil {
-		return err
-	}
-
 	now := timeutil.Now()
 	causeText := ""
 	if cause != nil {
 		causeText = cause.Error()
 	}
-	metaKey := deadLetterMetaKey(deadLetterKey)
-	pipe := a.deps.Redis.TxPipeline()
-	pipe.HSet(ctx, metaKey, map[string]any{
-		"bucket":          suffix,
-		"source_key":      processingKey,
-		"deadletter_key":  deadLetterKey,
-		"failure_count":   failures,
-		"field_count":     fieldCount,
-		"last_error":      causeText,
-		"moved_at":        now.Format(time.RFC3339Nano),
-		"replay_attempts": 0,
-		"next_retry_at":   now.Add(deadLetterReplayBaseWait).Format(time.RFC3339Nano),
-	})
-	pipe.Expire(ctx, metaKey, deadLetterTTL)
-	pipe.Expire(ctx, deadLetterKey, deadLetterTTL)
-	pipe.ZAdd(ctx, deadLetterIndexKey, redis.Z{
-		Score:  bucketScore(suffix),
-		Member: deadLetterKey,
-	})
-	pipe.Expire(ctx, deadLetterIndexKey, deadLetterTTL)
-	pipe.Set(ctx, processedBucketPrefix+suffix, "1", bucketTTL)
-	pipe.ZRem(ctx, bucketIndexKey, suffix)
-	pipe.Del(ctx, bucketFailureKey(suffix))
-	if _, err := pipe.Exec(ctx); err != nil {
-		return err
-	}
-
-	logger.WithContext(ctx).Error("[TrafficAggregator] Bucket moved to deadletter",
-		logger.Field("bucket", suffix),
-		logger.Field("failures", failures),
-		logger.Field("deadletter_key", deadLetterKey),
-		logger.Field("field_count", fieldCount),
-		logger.Field("error", causeText),
-	)
-	return nil
-}
-
-func (a *Aggregator) renameProcessingBucketToDeadLetter(ctx context.Context, suffix, processingKey string) (string, error) {
-	deadLetterKey := deadLetterBucketKey(suffix)
-	renamed, err := a.deps.Redis.RenameNX(ctx, processingKey, deadLetterKey).Result()
-	if err != nil {
-		return "", err
-	}
-	if renamed {
-		return deadLetterKey, nil
-	}
-
-	for i := 0; i < 3; i++ {
-		candidate := fmt.Sprintf("%s:%d:%d", deadLetterKey, timeutil.Now().UnixNano(), i)
-		renamed, err = a.deps.Redis.RenameNX(ctx, processingKey, candidate).Result()
-		if err != nil {
-			return "", err
+	base := deadLetterBucketKey(suffix)
+	dest := base
+	for attempt := 0; attempt < 4; attempt++ {
+		fields, err := parkBucket.Run(ctx, a.deps.Redis, []string{
+			processingKey, dest, deadLetterMetaKey(dest), deadLetterIndexKey,
+			processedBucketPrefix + suffix, bucketFailureKey(suffix), bucketPrefix + suffix, bucketIndexKey,
+		}, suffix, dest, bucketScore(suffix), int64(deadLetterTTL/time.Second), int64(bucketTTL/time.Second),
+			"source_key", processingKey, "failure_count", failures, "last_error", causeText,
+			"moved_at", now.Format(time.RFC3339Nano), "next_retry_at", now.Add(deadLetterReplayBaseWait).Format(time.RFC3339Nano)).Int64()
+		switch {
+		case err != nil:
+			return err
+		case fields == 0:
+			return nil // another flush already moved it
+		case fields > 0:
+			logger.WithContext(ctx).Error("[TrafficAggregator] Bucket moved to deadletter",
+				logger.Field("bucket", suffix), logger.Field("failures", failures),
+				logger.Field("deadletter_key", dest), logger.Field("field_count", fields), logger.Field("error", causeText))
+			return nil
 		}
-		if renamed {
-			return candidate, nil
-		}
+		dest = fmt.Sprintf("%s:%d:%d", base, now.UnixNano(), attempt)
 	}
-	return "", fmt.Errorf("deadletter key already exists for bucket %s", suffix)
+	return fmt.Errorf("deadletter key already exists for bucket %s", suffix)
 }
 
 // ReplayDeadLetters re-applies up to deadLetterReplayLimit dead-lettered
@@ -749,6 +728,17 @@ func (a *Aggregator) persistBucket(ctx context.Context, suffix string, deltas []
 		return err
 	}
 
+	deltas, err = a.attribute(ctx, deltas)
+	if err != nil {
+		return err
+	}
+	return a.persistDeltas(ctx, suffix, timestamp, deltas)
+}
+
+func (a *Aggregator) attribute(ctx context.Context, deltas []trafficDelta) ([]trafficDelta, error) {
+	if len(deltas) == 0 {
+		return nil, nil
+	}
 	subscribeIDs := make([]int64, 0, len(deltas))
 	seen := make(map[int64]struct{}, len(deltas))
 	for _, delta := range deltas {
@@ -760,11 +750,11 @@ func (a *Aggregator) persistBucket(ctx context.Context, suffix string, deltas []
 	}
 
 	if a.deps.Subscriptions == nil {
-		return errors.New("subscription reads are not configured")
+		return nil, errors.New("subscription reads are not configured")
 	}
 	subs, err := a.deps.Subscriptions.SubscriptionsByIDs(ctx, subscribeIDs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	subMap := make(map[int64]int64, len(subs))
 	for _, sub := range subs {
@@ -773,8 +763,7 @@ func (a *Aggregator) persistBucket(ctx context.Context, suffix string, deltas []
 		}
 	}
 
-	updateMap := make(map[int64]trafficEntity.SubscribeTrafficDelta)
-	logs := make([]*trafficEntity.TrafficLog, 0, len(deltas))
+	resolved := deltas[:0]
 	for _, delta := range deltas {
 		userID, ok := subMap[delta.SubscribeId]
 		if !ok {
@@ -784,6 +773,16 @@ func (a *Aggregator) persistBucket(ctx context.Context, suffix string, deltas []
 			)
 			continue
 		}
+		delta.UserId = userID
+		resolved = append(resolved, delta)
+	}
+	return resolved, nil
+}
+
+func (a *Aggregator) persistDeltas(ctx context.Context, suffix string, timestamp time.Time, deltas []trafficDelta) error {
+	updateMap := make(map[int64]trafficEntity.SubscribeTrafficDelta)
+	logs := make([]*trafficEntity.TrafficLog, 0, len(deltas))
+	for _, delta := range deltas {
 		current := updateMap[delta.SubscribeId]
 		current.SubscribeId = delta.SubscribeId
 		current.Download += delta.Download
@@ -792,13 +791,14 @@ func (a *Aggregator) persistBucket(ctx context.Context, suffix string, deltas []
 		logs = append(logs, &trafficEntity.TrafficLog{
 			ServerId:    delta.ServerId,
 			SubscribeId: delta.SubscribeId,
-			UserId:      userID,
+			UserId:      delta.UserId,
 			Upload:      delta.Upload,
 			Download:    delta.Download,
 			Timestamp:   timestamp,
 		})
 	}
-	if len(updateMap) == 0 {
+	reportKey, identified := strings.CutPrefix(suffix, inbox.NodeTrafficReportPrefix)
+	if len(updateMap) == 0 && !identified {
 		return nil
 	}
 
@@ -821,6 +821,15 @@ func (a *Aggregator) persistBucket(ctx context.Context, suffix string, deltas []
 	}
 	if err := a.deps.Usage.ApplyBucketOnce(ctx, suffix, updates); err != nil {
 		return err
+	}
+	if identified {
+		return a.deps.Store.InTrafficLogTx(ctx, func(tx TrafficLogTx) error {
+			claimed, err := tx.FinishTrafficReport(ctx, reportKey)
+			if err != nil || !claimed {
+				return err
+			}
+			return tx.InsertTrafficLogs(ctx, logs, defaultTrafficBatchSize)
+		})
 	}
 	processed, err := a.bucketProcessed(ctx, networkTrafficBucketConsumer, suffix)
 	if err != nil {
@@ -876,8 +885,9 @@ func protocolRatio(serverInfo *node.Server, protocol string) (float64, bool, err
 	if err != nil {
 		return 0, false, err
 	}
+	typ := node.CanonicalType(protocol)
 	for _, item := range protocols {
-		if strings.EqualFold(item.Type, protocol) {
+		if node.CanonicalType(item.Type) == typ {
 			if item.Ratio > 0 {
 				return item.Ratio, true, nil
 			}

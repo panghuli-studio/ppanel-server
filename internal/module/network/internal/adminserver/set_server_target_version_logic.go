@@ -3,10 +3,10 @@ package adminserver
 import (
 	"context"
 
-	"github.com/perfect-panel/server/internal/infra/nodeversion"
-	dto "github.com/perfect-panel/server/internal/module/network/contract"
-	"github.com/perfect-panel/server/pkg/logger"
-	"github.com/perfect-panel/server/pkg/xerr"
+	"github.com/perfect-panel/backend/internal/infra/nodeversion"
+	dto "github.com/perfect-panel/backend/internal/module/network/contract"
+	"github.com/perfect-panel/backend/pkg/logger"
+	"github.com/perfect-panel/backend/pkg/xerr"
 	"github.com/pkg/errors"
 )
 

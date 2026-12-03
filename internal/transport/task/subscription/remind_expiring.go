@@ -3,8 +3,8 @@ package subscription
 import (
 	"context"
 
-	"github.com/hibiken/asynq"
-	module "github.com/perfect-panel/server/internal/module/subscription"
+	"github.com/pars-aria-labs/asynq"
+	module "github.com/perfect-panel/backend/internal/module/subscription"
 )
 
 // RemindExpiringHandler is the queue shell of the pre-expiry reminder.

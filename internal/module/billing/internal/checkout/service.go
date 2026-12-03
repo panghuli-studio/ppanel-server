@@ -6,22 +6,22 @@ package checkout
 import (
 	"context"
 
-	"github.com/perfect-panel/server/internal/module/billing/entity/coupon"
-	orderEntity "github.com/perfect-panel/server/internal/module/billing/entity/order"
-	paymentEntity "github.com/perfect-panel/server/internal/module/billing/entity/payment"
-	walletEntity "github.com/perfect-panel/server/internal/module/billing/entity/wallet"
-	"github.com/perfect-panel/server/internal/module/billing/internal/gateway"
-	"github.com/perfect-panel/server/internal/module/billing/internal/ledger"
-	"github.com/perfect-panel/server/internal/module/billing/internal/orderaudit"
-	"github.com/perfect-panel/server/internal/module/billing/internal/pricing"
-	"github.com/perfect-panel/server/internal/module/billing/internal/settle"
-	"github.com/perfect-panel/server/internal/module/identity/entity/user"
-	subscribeEntity "github.com/perfect-panel/server/internal/module/subscription/entity/subscribe"
-	"github.com/perfect-panel/server/internal/module/subscription/entity/usersub"
-	"github.com/perfect-panel/server/internal/repository"
-	"github.com/perfect-panel/server/pkg/logger"
-	"github.com/perfect-panel/server/pkg/timeutil"
-	"github.com/perfect-panel/server/pkg/xerr"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/coupon"
+	orderEntity "github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	paymentEntity "github.com/perfect-panel/backend/internal/module/billing/entity/payment"
+	walletEntity "github.com/perfect-panel/backend/internal/module/billing/entity/wallet"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/gateway"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/ledger"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/orderaudit"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/pricing"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/settle"
+	"github.com/perfect-panel/backend/internal/module/identity/entity/user"
+	subscribeEntity "github.com/perfect-panel/backend/internal/module/subscription/entity/subscribe"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/usersub"
+	"github.com/perfect-panel/backend/internal/repository"
+	"github.com/perfect-panel/backend/pkg/logger"
+	"github.com/perfect-panel/backend/pkg/timeutil"
+	"github.com/perfect-panel/backend/pkg/xerr"
 )
 
 // Order lifecycle constants shared with the V2 orchestration layer via the
@@ -60,6 +60,7 @@ type UserSubscriptionReader interface {
 // settlement marks orders paid through it.
 type Orders interface {
 	FindOneByOrderNo(ctx context.Context, orderNo string) (*orderEntity.Order, error)
+	ReservePaymentCapture(ctx context.Context, orderNo, tradeNo string) (bool, error)
 	MarkOrderPaid(ctx context.Context, orderNo, tradeNo string) (bool, error)
 	CountUserCouponUsage(ctx context.Context, userID int64, coupon string) (int64, error)
 	IsUserEligibleForNewOrder(ctx context.Context, userID int64) (bool, error)

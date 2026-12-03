@@ -5,11 +5,11 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/perfect-panel/server/internal/module/billing/entity/order"
-	"github.com/perfect-panel/server/internal/module/platform/entity/log"
-	"github.com/perfect-panel/server/internal/repository"
-	"github.com/perfect-panel/server/pkg/timeutil"
-	"github.com/perfect-panel/server/pkg/xerr"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	"github.com/perfect-panel/backend/internal/module/platform/entity/log"
+	"github.com/perfect-panel/backend/internal/repository"
+	"github.com/perfect-panel/backend/pkg/timeutil"
+	"github.com/perfect-panel/backend/pkg/xerr"
 )
 
 // unsubscribeRefundConsumer is the inbox consumer of the refund stage of a
@@ -66,13 +66,14 @@ func (s *Service) refund(ctx context.Context, store repository.BillingStore, use
 	}
 	// A refund never exceeds what was paid, whatever amount an older
 	// cancellation marker recorded.
-	remainingAmount = min(remainingAmount, orderInfo.RefundBasis())
+	paidCash, paidGift := orderInfo.RefundSources()
+	remainingAmount = max(0, min(remainingAmount, paidCash+paidGift))
 	// The gift credit the order consumed returns to the gift balance first,
 	// the rest to the regular balance, whatever method paid the rest: a
 	// gateway-paid order consumed its gift credit at creation just as a
 	// balance-paid one did, and refunding that share as balance would turn
 	// gift credit into money.
-	gift := min(orderInfo.GiftAmount, remainingAmount)
+	gift := min(paidGift, remainingAmount)
 	balance := lockedUser.Balance + (remainingAmount - gift)
 
 	now := timeutil.Now()

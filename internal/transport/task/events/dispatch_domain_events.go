@@ -6,8 +6,8 @@ package events
 import (
 	"context"
 
-	"github.com/hibiken/asynq"
-	"github.com/perfect-panel/server/internal/infra/eventbus"
+	"github.com/pars-aria-labs/asynq"
+	"github.com/perfect-panel/backend/internal/infra/eventbus"
 )
 
 // dispatchBatchSize bounds the events one tick moves onto the queue; the

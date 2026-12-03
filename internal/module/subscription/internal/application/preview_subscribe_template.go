@@ -4,11 +4,11 @@ import (
 	"context"
 	"fmt"
 
-	dto "github.com/perfect-panel/server/internal/module/subscription/contract"
-	"github.com/perfect-panel/server/internal/module/subscription/internal/render"
-	"github.com/perfect-panel/server/pkg/logger"
-	"github.com/perfect-panel/server/pkg/timeutil"
-	"github.com/perfect-panel/server/pkg/xerr"
+	dto "github.com/perfect-panel/backend/internal/module/subscription/contract"
+	"github.com/perfect-panel/backend/internal/module/subscription/internal/render"
+	"github.com/perfect-panel/backend/pkg/logger"
+	"github.com/perfect-panel/backend/pkg/timeutil"
+	"github.com/perfect-panel/backend/pkg/xerr"
 )
 
 // previewNodeLimit bounds the nodes a template preview renders.
@@ -44,7 +44,7 @@ func (s *Service) PreviewSubscribeTemplate(ctx context.Context, req *dto.Preview
 		render.WithOutputFormat(data.OutputFormat),
 		render.WithUserInfo(render.User{
 			ID:           10000,
-			Password:     "test-password",
+			Password:     "00000000-0000-4000-8000-000000000001",
 			ExpiredAt:    timeutil.Now().AddDate(1, 0, 0),
 			Download:     0,
 			Upload:       0,

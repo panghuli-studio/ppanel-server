@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package ppanel.server.v1;
 
-option go_package = "github.com/perfect-panel/server/api/server/v1;serverv1";
+option go_package = "github.com/perfect-panel/backend/api/server/v1;serverv1";
 
 import "google/protobuf/struct.proto";
 
@@ -33,6 +33,9 @@ message PushUserTrafficRequest {
 }
 
 message PushServerStatusRequest {
+  // Tags 5 and 6 are existing fork version fields; listener tags must match ppanel-node.
+  int64 listener_revision = 1001;
+  map<string,string> listener_certificates = 1002;
   double cpu = 1;
   double mem = 2;
   double disk = 3;
@@ -210,6 +213,8 @@ message ServerProtocol {
   string cert_mode = 63;
   string cert_dns_provider = 64;
   string cert_dns_env = 65;
+  string listener_id = 66;
+  string certificate_slot = 67;
 }
 
 // QueryServerProtocolConfigData is the strongly typed data payload returned
@@ -223,6 +228,7 @@ message QueryServerProtocolConfigData {
   repeated string block = 6;
   repeated Outbound outbound = 7;
   repeated ServerProtocol protocols = 8;
+  int64 listener_revision = 1001;
   int64 total = 9;
   // target_version 是控制台希望该节点运行的版本，空串表示不干预。
   // 【必须同时存在于 JSON 和 protobuf 两条路径】节点拉配置时无条件请求
@@ -235,4 +241,27 @@ message QueryServerProtocolConfigResponse {
   uint32 code = 1;
   string message = 2;
   QueryServerProtocolConfigData data = 3;
+}
+
+// Global device counts are keyed by subscription ID, as in ServerUser.id.
+message ServerAliveListData {
+  map<int64, int64> alive = 1;
+}
+message GetServerAliveListResponse {
+  uint32 code = 1;
+  string message = 2;
+  ServerAliveListData data = 3;
+}
+message ClaimServerDeviceRequest {
+  int64 user_id = 1;
+  string ip = 2;
+}
+message ServerDeviceClaimData {
+  bool allowed = 1;
+  int64 ttl_seconds = 2;
+}
+message ClaimServerDeviceResponse {
+  uint32 code = 1;
+  string message = 2;
+  ServerDeviceClaimData data = 3;
 }

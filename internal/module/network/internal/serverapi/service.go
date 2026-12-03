@@ -8,11 +8,14 @@ import (
 	"context"
 	"time"
 
-	"github.com/perfect-panel/server/internal/config"
-	"github.com/perfect-panel/server/internal/module/network/entity/node"
-	"github.com/perfect-panel/server/internal/module/subscription"
-	"github.com/perfect-panel/server/internal/module/subscription/entity/usersub"
+	"github.com/perfect-panel/backend/internal/module/network/internal/trafficagg"
+
+	"github.com/perfect-panel/backend/internal/config"
+	"github.com/perfect-panel/backend/internal/module/network/entity/node"
+	"github.com/perfect-panel/backend/internal/module/subscription"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/usersub"
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/sync/singleflight"
 )
 
 // Snapshot is the per-request view of the runtime-mutable settings the node
@@ -24,7 +27,14 @@ type Snapshot struct {
 
 // Deps declares the subdomain's dependencies; the module facade forwards
 // them from the composition root.
+type ListenerStore interface {
+	ListenerAccount(context.Context, int64, string, int64) (*node.ListenerAccount, error)
+	RememberListenerGrants(context.Context, []node.ListenerGrant) error
+	ListenerOwners(context.Context, int64, string, int64, []int64) (map[int64]int64, error)
+}
 type Deps struct {
+	Listeners    ListenerStore
+	Reports      trafficagg.ReportStore
 	TrafficUsage subscription.TrafficUsage
 	Redis        *redis.Client
 	// Config snapshots the runtime-mutable settings per request.
@@ -80,7 +90,7 @@ type ServerCache interface {
 // the old pin.
 type StatusRecorder interface {
 	UpdateStatusCache(ctx context.Context, serverId int64, status *node.Status) error
-	UpdateServerProtocolsIfCurrent(ctx context.Context, id int64, current, updated string) (bool, error)
+	UpdateServerProtocolsIfCurrent(ctx context.Context, id, revision int64, current, updated string) (bool, error)
 	ClearServerCache(ctx context.Context, serverId int64) error
 }
 
@@ -93,6 +103,7 @@ type OnlineRecorder interface {
 // SubscriptionReader is the subscription read port (the subscription
 // facade): the subscriptions the nodes of a scope serve, and one by id.
 type SubscriptionReader interface {
+	trafficagg.SubscriptionReader
 	ServableSubscriptionsByNodeScope(ctx context.Context, nodeIDs []int64, tags []string) ([]subscription.ServedSubscription, error)
 	SubscriptionByID(ctx context.Context, id int64) (*usersub.Subscribe, error)
 }
@@ -104,10 +115,21 @@ type AccountReader interface {
 
 // Service is the node-facing API entry point used by the network facade.
 type Service struct {
-	deps Deps
+	deps           Deps
+	userIndexes    servedIndexCache
+	indexLoads     singleflight.Group
+	userListLoads  singleflight.Group
+	indexBuilds    *userListBuildGate
+	userListBuilds *userListBuildGate
+	deviceClaims   chan struct{}
 }
 
 // NewService returns the node API's service over deps.
 func NewService(deps Deps) *Service {
-	return &Service{deps: deps}
+	return &Service{
+		deps:           deps,
+		indexBuilds:    newUserListBuildGate(),
+		userListBuilds: newUserListBuildGate(),
+		deviceClaims:   make(chan struct{}, 128),
+	}
 }

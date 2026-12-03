@@ -11,10 +11,12 @@ import (
 	"errors"
 	"net/url"
 
-	dto "github.com/perfect-panel/server/internal/module/billing/contract"
-	"github.com/perfect-panel/server/internal/module/billing/entity/order"
-	"github.com/perfect-panel/server/internal/module/billing/internal/payment"
-	"github.com/perfect-panel/server/pkg/logger"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/payment/paypal"
+
+	dto "github.com/perfect-panel/backend/internal/module/billing/contract"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/payment"
+	"github.com/perfect-panel/backend/pkg/logger"
 )
 
 // ErrUnconfirmed reports that the gateway could not confirm a pending order
@@ -62,6 +64,7 @@ type Checkout struct {
 	Charge    Charge
 	NotifyURL string
 	ReturnURL string
+	SiteHost  string
 	// Subject names the purchase on the gateway's payment page.
 	Subject string
 	Payer   Payer
@@ -70,6 +73,12 @@ type Checkout struct {
 	// holds afterwards: tradeNo when the claim won, the concurrent winner's
 	// otherwise.
 	Claim func(ctx context.Context, tradeNo string) (string, error)
+	// BeginSession fences an API create before any remote request. Once begun,
+	// a failed/unknown create is reconciled, never automatically re-issued.
+	BeginSession func(context.Context) (bool, error)
+	// CompleteSession atomically binds the returned trade and reusable checkout
+	// entry while the order is still pending.
+	CompleteSession func(ctx context.Context, tradeNo, session string) (bool, error)
 }
 
 // CloseRequest asks whether a pending order may close locally.
@@ -81,6 +90,8 @@ type CloseRequest struct {
 	// SystemCurrency is the site currency, the charge currency of orders
 	// checked out before payment expectations were recorded.
 	SystemCurrency string
+	// ReserveCapture serializes outbound capture with closing the same pending order.
+	ReserveCapture func(context.Context, string, string) (bool, error)
 }
 
 // Reconciliation is a gateway's verdict on a pending order that is about to
@@ -97,7 +108,8 @@ type Reconciliation struct {
 
 // Notification is a gateway callback as delivered to the notify URL.
 type Notification struct {
-	HTTPMethod string
+	HTTPMethod         string
+	PayPalTransmission paypal.Transmission
 	// Params holds the form and query parameters when each occurs exactly
 	// once; Form holds all of them.
 	Params map[string]string
@@ -118,6 +130,8 @@ type Notice struct {
 	// that is not paid is a lifecycle event: it is checked against the order
 	// and acknowledged without settling.
 	Paid bool
+	// Approved asks the server to capture a buyer-approved payment before settlement.
+	Approved bool
 	// Ignore marks a callback that concerns no order payment at all; it is
 	// acknowledged without looking the order up.
 	Ignore bool

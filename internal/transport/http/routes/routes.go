@@ -8,24 +8,27 @@ package routes
 import (
 	"context"
 
+	"github.com/perfect-panel/backend/internal/transport/http/v2board"
+
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/route"
-	"github.com/perfect-panel/server/internal/config"
-	"github.com/perfect-panel/server/internal/module/billing"
-	"github.com/perfect-panel/server/internal/module/identity"
-	"github.com/perfect-panel/server/internal/module/network"
-	"github.com/perfect-panel/server/internal/module/platform"
-	"github.com/perfect-panel/server/internal/module/subscription"
-	"github.com/perfect-panel/server/internal/module/support"
-	"github.com/perfect-panel/server/internal/transport/devicesocket"
-	"github.com/perfect-panel/server/internal/transport/http/middleware"
+	"github.com/perfect-panel/backend/internal/config"
+	"github.com/perfect-panel/backend/internal/module/billing"
+	"github.com/perfect-panel/backend/internal/module/identity"
+	"github.com/perfect-panel/backend/internal/module/network"
+	"github.com/perfect-panel/backend/internal/module/platform"
+	"github.com/perfect-panel/backend/internal/module/subscription"
+	"github.com/perfect-panel/backend/internal/module/support"
+	"github.com/perfect-panel/backend/internal/transport/devicesocket"
+	"github.com/perfect-panel/backend/internal/transport/http/middleware"
 	"github.com/redis/go-redis/v9"
 )
 
 // Dependencies is the HTTP routing boundary. Each handler receives one module
 // facade or a smaller endpoint-specific dependency set from this structure.
 type Dependencies struct {
+	LegacyV2Board  *v2board.Manifest
 	Config         config.Config
 	ConfigProvider func() config.Config
 	Redis          *redis.Client
@@ -95,6 +98,11 @@ func (deps Dependencies) deviceMiddleware() app.HandlerFunc {
 func RegisterHandlers(router *server.Hertz, deps Dependencies) {
 	registerEdgeRoutes(router, deps)
 	registerSubscribeConfigRoutes(router, deps)
+	if deps.LegacyV2Board != nil {
+		v2board.Register(router, deps.LegacyV2Board, deps.nodeSecret, func(ctx context.Context, token string) (context.Context, error) {
+			return middleware.AuthenticateRequest(ctx, deps.authDeps(), token)
+		}, deps.Billing, deps.Redis)
+	}
 	registerServerRoutes(router, deps)
 	registerDeviceRoutes(router, deps)
 

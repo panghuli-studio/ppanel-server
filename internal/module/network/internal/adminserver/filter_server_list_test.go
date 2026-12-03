@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	dto "github.com/perfect-panel/server/internal/module/network/contract"
-	"github.com/perfect-panel/server/internal/module/network/entity/node"
-	"github.com/perfect-panel/server/internal/module/subscription/entity/subscribe"
-	"github.com/perfect-panel/server/internal/module/subscription/entity/usersub"
+	dto "github.com/perfect-panel/backend/internal/module/network/contract"
+	"github.com/perfect-panel/backend/internal/module/network/entity/node"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/subscribe"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/usersub"
 )
 
 type serverPage struct {
@@ -128,5 +128,12 @@ func TestServerDTOMapsTheStoredFields(t *testing.T) {
 	stored.LastReportedAt = nil
 	if got := serverDTO(stored); got.LastReportedAt != 0 {
 		t.Fatalf("a server that never reported has report time %d", got.LastReportedAt)
+	}
+}
+
+func TestEmptyServerListAdvertisesListenerSupport(t *testing.T) {
+	resp, err := listServers(t.Context(), serverPage{}, nil, &dto.FilterServerListRequest{Page: 1, Size: 1})
+	if err != nil || !resp.ListenerIDSupported || len(resp.List) != 0 {
+		t.Fatalf("empty server list capabilities: %+v, %v", resp, err)
 	}
 }

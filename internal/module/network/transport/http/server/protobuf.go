@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 
 	"github.com/cloudwego/hertz/pkg/app"
-	serverv1 "github.com/perfect-panel/server/api/server/v1"
-	dto "github.com/perfect-panel/server/internal/module/network/contract"
+	serverv1 "github.com/perfect-panel/backend/api/server/v1"
+	dto "github.com/perfect-panel/backend/internal/module/network/contract"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/structpb"
 )
@@ -71,6 +71,8 @@ func bindServerStatusRequest(ctx *app.RequestContext, req *dto.ServerPushStatusR
 // 数据就在这一层被丢掉，接口照常 200、日志一行没有。2026-09-11 实际踩到：
 // 节点确实升到了 v1.1.15，面板却一直显示「未上报」。
 func copyStatusFromProtobuf(message *serverv1.PushServerStatusRequest, req *dto.ServerPushStatusRequest) {
+	req.ListenerCertificates = message.ListenerCertificates
+	req.ListenerRevision = message.ListenerRevision
 	req.Cpu = message.Cpu
 	req.Mem = message.Mem
 	req.Disk = message.Disk
@@ -158,7 +160,8 @@ func queryServerProtocolConfigResponseToProtobuf(response *dto.QueryServerConfig
 			Protocols:              protocols,
 			Total:                  response.Total,
 			// 节点走的是这条路径（它无条件请求 protobuf），漏了这行整套下发就是死的。
-			TargetVersion: response.TargetVersion,
+			TargetVersion:    response.TargetVersion,
+			ListenerRevision: response.ListenerRevision,
 		},
 	}, nil
 }
@@ -219,7 +222,7 @@ func serverProtocolToProtobuf(protocol dto.Protocol) (*serverv1.ServerProtocol, 
 		return nil, err
 	}
 	return &serverv1.ServerProtocol{
-		Type:                    protocol.Type,
+		CertificateSlot: protocol.CertificateSlot, ListenerId: protocol.ListenerID, Type: protocol.Type,
 		Port:                    uint32(protocol.Port),
 		Version:                 int64(protocol.Version),
 		Mode:                    protocol.Mode,

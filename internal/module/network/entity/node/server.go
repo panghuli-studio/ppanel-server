@@ -6,27 +6,27 @@ import (
 
 	"errors"
 
-	"github.com/perfect-panel/server/pkg/logger"
+	"github.com/perfect-panel/backend/pkg/logger"
 	"gorm.io/gorm"
 )
 
 // Server is a proxy server: its address and location, and the protocols it
 // offers, stored as JSON.
 type Server struct {
-	Id        int64  `gorm:"primary_key"`
-	Name      string `gorm:"type:varchar(100);not null;default:'';comment:Server Name"`
-	Country   string `gorm:"type:varchar(128);not null;default:'';comment:Country"`
-	City      string `gorm:"type:varchar(128);not null;default:'';comment:City"`
-	Address   string `gorm:"type:varchar(100);not null;default:'';comment:Server Address"`
-	Sort      int    `gorm:"type:int;not null;default:0;comment:Sort"`
-	Protocols string `gorm:"type:text;default:null;comment:Protocol"`
-	// TargetVersion 是控制台下发的期望版本。节点拉配置时读到它、与自身不同就自升级。
-	// 取值见 nodeversion.ValidateTarget：空串（不干预）、nodeversion.AutoLatest
-	// （跟随最新，由面板解析成具体 tag）或一个具体 tag。
-	TargetVersion  string     `gorm:"type:varchar(64);not null;default:'';comment:Desired node version"`
-	LastReportedAt *time.Time `gorm:"comment:Last Reported Time"`
-	CreatedAt      time.Time  `gorm:"<-:create;comment:Creation Time"`
-	UpdatedAt      time.Time  `gorm:"comment:Update Time"`
+	ListenerMode      bool       `gorm:"not null;default:false"`
+	ExpectedProtocols *string    `gorm:"-" json:"-"`
+	ListenerRevision  int64      `gorm:"not null;default:0"`
+	Id                int64      `gorm:"primary_key"`
+	Name              string     `gorm:"type:varchar(100);not null;default:'';comment:Server Name"`
+	Country           string     `gorm:"type:varchar(128);not null;default:'';comment:Country"`
+	City              string     `gorm:"type:varchar(128);not null;default:'';comment:City"`
+	Address           string     `gorm:"type:varchar(100);not null;default:'';comment:Server Address"`
+	Sort              int        `gorm:"type:int;not null;default:0;comment:Sort"`
+	Protocols         string     `gorm:"type:text;default:null;comment:Protocol"`
+	LastReportedAt    *time.Time `gorm:"comment:Last Reported Time"`
+	CreatedAt         time.Time  `gorm:"<-:create;comment:Creation Time"`
+	UpdatedAt         time.Time  `gorm:"comment:Update Time"`
+	TargetVersion     string     `gorm:"type:varchar(64);not null;default:'';comment:Desired node version"`
 }
 
 func (*Server) TableName() string {
@@ -75,15 +75,23 @@ func (m *Server) BeforeUpdate(tx *gorm.DB) error {
 // MarshalProtocols stores list as the server's protocols. Every protocol
 // needs a type, and no type may appear twice.
 func (m *Server) MarshalProtocols(list []Protocol) error {
-	var validate = make(map[string]bool)
-	for _, protocol := range list {
-		if protocol.Type == "" {
+	types := map[string]bool{}
+	ids := map[string]bool{}
+	for _, p := range list {
+		typ := normalizeProtocolType(p.Type)
+		if typ == "" {
 			return errors.New("protocol type is required")
 		}
-		if _, exists := validate[protocol.Type]; exists {
-			return errors.New("duplicate protocol type: " + protocol.Type)
+		if !m.ListenerMode && types[typ] {
+			return errors.New("duplicate protocol type: " + p.Type)
 		}
-		validate[protocol.Type] = true
+		types[typ] = true
+		if m.ListenerRevision > 0 {
+			if !ValidListenerID(p.ListenerID) || ids[p.ListenerID] {
+				return ErrInvalidListener
+			}
+			ids[p.ListenerID] = true
+		}
 	}
 	data, err := json.Marshal(list)
 	if err != nil {
@@ -104,17 +112,22 @@ func (m *Server) UnmarshalProtocols() ([]Protocol, error) {
 	if err != nil {
 		return nil, err
 	}
+	for index := range list {
+		upgradeStoredNowhere(&list[index])
+	}
 	return list, nil
 }
 
 // Protocol is one protocol a server offers, as stored in the server's
 // protocols JSON.
 type Protocol struct {
+	CertificateSlot string `json:"certificate_slot,omitempty"`
+	ListenerID      string `json:"listener_id,omitempty"`
 	// Common: the protocol type, such as shadowsocks, vless, vmess, hysteria2, tuic or nowhere.
 	Type string `json:"type"`
 	// Common: the inbound listening port.
 	Port uint16 `json:"port"`
-	// Version: Snell accepts 5 or 6, TUIC 5 and Nowhere 1; 0 means the protocol's default.
+	// Version: Snell accepts 5 or 6, TUIC 5 and Nowhere 3; 0 means the protocol's default.
 	Version int `json:"version,omitempty"`
 	// Snell only: the Snell v6 mode; other protocols leave it unset.
 	Mode string `json:"mode,omitempty"`
@@ -126,7 +139,7 @@ type Protocol struct {
 	Network string `json:"network,omitempty"`
 	// TLS protocols: the certificate domain and the TLS server name; REALITY also uses it as the server name.
 	SNI string `json:"sni,omitempty"`
-	// TLS/HTTP/QUIC protocols: the TLS ALPN list; Nowhere takes exactly one value, now/1 by default.
+	// TLS/HTTP/QUIC protocols: the TLS ALPN list; Nowhere requires exactly nw3.
 	ALPN []string `json:"alpn,omitempty"`
 	// TLS client compatibility: allows skipping certificate verification; inbound configurations usually ignore it, and it is not a server certificate setting.
 	AllowInsecure bool `json:"allow_insecure,omitempty"`
@@ -196,7 +209,7 @@ type Protocol struct {
 	UpMbps int `json:"up_mbps,omitempty"`
 	// Hysteria2 only: the server's download bandwidth in Mbps.
 	DownMbps int `json:"down_mbps,omitempty"`
-	// Obfuscating protocols: Hysteria2's Salamander, Snell v5's obfs or SSR's obfs method.
+	// Obfuscating protocols: Hysteria2's Salamander, Snell v5's obfs, SSR's obfs method, or Nowhere's morph (default) / none.
 	Obfs string `json:"obfs,omitempty"`
 	// SSR only: the SSR protocol method, under the JSON name protocol, which is not the top-level type.
 	SSRProtocol string `json:"protocol,omitempty"`

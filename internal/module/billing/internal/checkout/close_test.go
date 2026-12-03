@@ -10,17 +10,17 @@ import (
 	"testing"
 	"time"
 
-	dto "github.com/perfect-panel/server/internal/module/billing/contract"
-	"github.com/perfect-panel/server/internal/module/billing/entity/coupon"
-	"github.com/perfect-panel/server/internal/module/billing/entity/order"
-	"github.com/perfect-panel/server/internal/module/billing/entity/payment"
-	"github.com/perfect-panel/server/internal/module/billing/internal/billingtest"
-	"github.com/perfect-panel/server/internal/module/billing/internal/gateway"
-	"github.com/perfect-panel/server/internal/module/billing/internal/ledger"
-	"github.com/perfect-panel/server/internal/module/identity/entity/user"
-	"github.com/perfect-panel/server/internal/module/subscription"
-	"github.com/perfect-panel/server/internal/module/subscription/entity/subscribe"
-	"github.com/perfect-panel/server/pkg/xerr"
+	dto "github.com/perfect-panel/backend/internal/module/billing/contract"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/coupon"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/payment"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/billingtest"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/gateway"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/ledger"
+	"github.com/perfect-panel/backend/internal/module/identity/entity/user"
+	"github.com/perfect-panel/backend/internal/module/subscription"
+	"github.com/perfect-panel/backend/internal/module/subscription/entity/subscribe"
+	"github.com/perfect-panel/backend/pkg/xerr"
 )
 
 func closeAs(ctx context.Context, svc *Service, orderNo string) error {
@@ -223,6 +223,10 @@ func (unavailableOrders) FindOneByOrderNo(context.Context, string) (*order.Order
 	return nil, errConnectionReset
 }
 
+func (unavailableOrders) ReservePaymentCapture(context.Context, string, string) (bool, error) {
+	return false, errConnectionReset
+}
+
 func (unavailableOrders) MarkOrderPaid(context.Context, string, string) (bool, error) {
 	return false, errConnectionReset
 }
@@ -335,6 +339,25 @@ func TestCloseEPayOrderSettlesAPaidOrder(t *testing.T) {
 	settled := f.h.ReloadOrder(o.OrderNo)
 	if settled.Status != order.StatusPaid || settled.TradeNo != "T-1" || len(f.queue.Activations) != 1 {
 		t.Fatalf("order = %+v activations = %v, want settled and activated once", settled, f.queue.Activations)
+	}
+}
+
+func TestCloseEPayCashierSettlesAPaidOrderWithoutConfiguredType(t *testing.T) {
+	f := newCheckoutFixture(t)
+	_, o := f.epayOrder(epayGateway(t, epayPaid), time.Hour)
+	method, err := f.h.Store.Payment().FindOne(context.Background(), o.PaymentId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	method.Config = strings.Replace(method.Config, `"type":"alipay"`, `"type":""`, 1)
+	if err := f.h.Store.Payment().Update(context.Background(), method); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.Close(context.Background(), &dto.CloseOrderRequest{OrderNo: o.OrderNo}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.h.ReloadOrder(o.OrderNo); got.Status != order.StatusPaid || got.TradeNo != "T-1" {
+		t.Fatalf("cashier order was not settled: status=%d trade=%q", got.Status, got.TradeNo)
 	}
 }
 

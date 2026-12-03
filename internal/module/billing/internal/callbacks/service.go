@@ -14,16 +14,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/perfect-panel/server/internal/infra/requestctx"
-	"github.com/perfect-panel/server/internal/module/billing/entity/order"
-	"github.com/perfect-panel/server/internal/module/billing/entity/payment"
-	"github.com/perfect-panel/server/internal/module/billing/internal/gateway"
-	"github.com/perfect-panel/server/internal/module/billing/internal/settle"
-	logEntity "github.com/perfect-panel/server/internal/module/platform/entity/log"
-	"github.com/perfect-panel/server/pkg/logger"
-	"github.com/perfect-panel/server/pkg/requestmeta"
-	"github.com/perfect-panel/server/pkg/timeutil"
-	"github.com/perfect-panel/server/pkg/xerr"
+	"github.com/perfect-panel/backend/internal/infra/requestctx"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/order"
+	"github.com/perfect-panel/backend/internal/module/billing/entity/payment"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/gateway"
+	paymentProtocol "github.com/perfect-panel/backend/internal/module/billing/internal/payment"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/settle"
+	logEntity "github.com/perfect-panel/backend/internal/module/platform/entity/log"
+	"github.com/perfect-panel/backend/pkg/logger"
+	"github.com/perfect-panel/backend/pkg/requestmeta"
+	"github.com/perfect-panel/backend/pkg/timeutil"
+	"github.com/perfect-panel/backend/pkg/xerr"
 	"gorm.io/gorm"
 )
 
@@ -45,8 +46,13 @@ func WithUnmatchedPaymentLog(logs UnmatchedPaymentLog) Option {
 	return func(s *Service) { s.unmatched = logs }
 }
 
+type Orders interface {
+	settle.Orders
+	ReservePaymentCapture(ctx context.Context, orderNo, tradeNo string) (bool, error)
+}
+
 type Service struct {
-	orders    settle.Orders
+	orders    Orders
 	queue     settle.Queue
 	gateways  *gateway.Registry
 	unmatched UnmatchedPaymentLog
@@ -54,7 +60,7 @@ type Service struct {
 
 // NewService builds the callback flow; a nil registry selects the production
 // gateways.
-func NewService(orders settle.Orders, queue settle.Queue, gateways *gateway.Registry, opts ...Option) *Service {
+func NewService(orders Orders, queue settle.Queue, gateways *gateway.Registry, opts ...Option) *Service {
 	if gateways == nil {
 		gateways = gateway.NewRegistry()
 	}
@@ -96,6 +102,9 @@ func (s *Service) notify(ctx context.Context, method *payment.Payment, n gateway
 	}
 	notice, err := gw.ParseCallback(ctx, n)
 	if err != nil {
+		if errors.Is(err, gateway.ErrUnconfirmed) {
+			return nil, err
+		}
 		return nil, gateway.InvalidCallback(err)
 	}
 	if notice.Ignore {
@@ -114,28 +123,33 @@ func (s *Service) notify(ctx context.Context, method *payment.Payment, n gateway
 	if err := gw.CheckOrder(orderInfo, notice); err != nil {
 		return notice, gateway.InvalidCallback(err)
 	}
+	if notice.Approved {
+		return notice, s.captureApproved(ctx, gw, orderInfo, notice)
+	}
 	if !notice.Paid {
 		return notice, s.acknowledgeLifecycle(ctx, method, orderInfo, notice)
 	}
-	// From here the callback is authenticated and announces money the
-	// gateway collected. A payment that cannot settle its order is recorded
-	// before it is rejected: the rejection is all the gateway learns, and the
-	// record is what an operator refunds from.
-	if finished, err := finishedOrderDuplicate(ctx, orderInfo, notice.TradeNo); err != nil || finished {
-		if err != nil {
-			s.recordUnmatched(ctx, method, orderInfo, notice, "the finished order was paid with another trade")
+	// Unmatched records guide manual refunds. EPay must independently confirm
+	// the payment even when the local order can no longer settle.
+	rejectUnmatched := func(reason string, rejection error) (*gateway.Notice, error) {
+		if gw.Platform() == paymentProtocol.EPay {
+			if err := gw.ConfirmPayment(ctx, orderInfo, notice); err != nil {
+				return notice, err
+			}
 		}
-		return notice, gateway.InvalidCallback(err)
+		s.recordUnmatched(ctx, method, orderInfo, notice, reason)
+		return notice, rejection
+	}
+	if finished, err := finishedOrderDuplicate(ctx, orderInfo, notice.TradeNo); err != nil {
+		return rejectUnmatched("the finished order was paid with another trade", gateway.InvalidCallback(err))
+	} else if finished {
+		return notice, nil
 	}
 	if err := validateOrderCanSettle(orderInfo); err != nil {
-		s.recordUnmatched(ctx, method, orderInfo, notice, fmt.Sprintf("the order was already %s when the payment arrived", order.StatusName(orderInfo.Status)))
-		return notice, err
+		return rejectUnmatched(fmt.Sprintf("the order was already %s when the payment arrived", order.StatusName(orderInfo.Status)), err)
 	}
 	if orderInfo.TradeNo != "" && orderInfo.TradeNo != notice.TradeNo {
-		// The order holds another gateway payment: a second payment of the
-		// same order that settlement would refuse.
-		s.recordUnmatched(ctx, method, orderInfo, notice, "the order is bound to another trade")
-		return notice, errors.New("order trade number mismatch")
+		return rejectUnmatched("the order is bound to another trade", errors.New("order trade number mismatch"))
 	}
 	if err := validatePaymentExpectation(orderInfo, notice.Amount, notice.Currency); err != nil {
 		return notice, gateway.InvalidCallback(err)
@@ -148,6 +162,25 @@ func (s *Service) notify(ctx context.Context, method *payment.Payment, n gateway
 	}
 	logger.WithContext(ctx).Infow("[PaymentNotify] Notify processed", logger.Field("platform", method.Platform), logger.Field("orderNo", orderInfo.OrderNo))
 	return notice, nil
+}
+
+// A buyer approval is a request to capture. An approval delivered after a
+// cancellation must never debit the buyer.
+func (s *Service) captureApproved(ctx context.Context, gw gateway.Gateway, o *order.Order, n *gateway.Notice) error {
+	if !order.CanSettle(o.Status) {
+		return nil
+	}
+	if err := validatePaymentExpectation(o, n.Amount, n.Currency); err != nil {
+		return gateway.InvalidCallback(err)
+	}
+	verdict, err := gw.Reconcile(ctx, gateway.CloseRequest{Order: o, ReserveCapture: s.orders.ReservePaymentCapture})
+	if err != nil {
+		return err
+	}
+	if verdict.TradeNo == "" || verdict.TradeNo != n.TradeNo {
+		return gateway.ErrUnconfirmed
+	}
+	return settle.VerifiedPayment(ctx, s.orders, s.queue, o, verdict.TradeNo)
 }
 
 // acknowledgeLifecycle accepts a valid lifecycle event that does not

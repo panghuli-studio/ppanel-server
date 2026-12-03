@@ -10,25 +10,28 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/hibiken/asynq"
-	"github.com/perfect-panel/server/internal/app/state"
-	"github.com/perfect-panel/server/internal/auth/ratelimit"
-	"github.com/perfect-panel/server/internal/config"
-	"github.com/perfect-panel/server/internal/infra/eventbus"
-	"github.com/perfect-panel/server/internal/infra/geoip"
-	"github.com/perfect-panel/server/internal/infra/taskqueue"
-	"github.com/perfect-panel/server/internal/module/billing"
-	"github.com/perfect-panel/server/internal/module/identity"
-	"github.com/perfect-panel/server/internal/module/network"
-	"github.com/perfect-panel/server/internal/module/notification"
-	"github.com/perfect-panel/server/internal/module/platform"
-	"github.com/perfect-panel/server/internal/module/subscription"
-	"github.com/perfect-panel/server/internal/module/support"
-	"github.com/perfect-panel/server/internal/repository"
-	"github.com/perfect-panel/server/internal/transport/devicesocket"
-	"github.com/perfect-panel/server/pkg/logger"
-	"github.com/perfect-panel/server/pkg/orm"
+	legacyhttp "github.com/perfect-panel/backend/internal/transport/http/v2board"
+
+	"github.com/pars-aria-labs/asynq"
+	"github.com/perfect-panel/backend/internal/app/state"
+	"github.com/perfect-panel/backend/internal/auth/ratelimit"
+	"github.com/perfect-panel/backend/internal/config"
+	"github.com/perfect-panel/backend/internal/infra/eventbus"
+	"github.com/perfect-panel/backend/internal/infra/geoip"
+	"github.com/perfect-panel/backend/internal/infra/taskqueue"
+	"github.com/perfect-panel/backend/internal/module/billing"
+	"github.com/perfect-panel/backend/internal/module/identity"
+	"github.com/perfect-panel/backend/internal/module/network"
+	"github.com/perfect-panel/backend/internal/module/notification"
+	"github.com/perfect-panel/backend/internal/module/platform"
+	"github.com/perfect-panel/backend/internal/module/subscription"
+	"github.com/perfect-panel/backend/internal/module/support"
+	"github.com/perfect-panel/backend/internal/repository"
+	"github.com/perfect-panel/backend/internal/transport/devicesocket"
+	"github.com/perfect-panel/backend/pkg/logger"
+	"github.com/perfect-panel/backend/pkg/orm"
 	"github.com/redis/go-redis/v9"
+
 	"gorm.io/gorm"
 )
 
@@ -36,6 +39,7 @@ import (
 // runtime state and the seven module facades, from which the services the
 // process runs are built.
 type Application struct {
+	legacy *legacyhttp.Manifest
 	// DB is the application's connection pool; the readiness endpoint
 	// pings it. The modules reach the database through Store.
 	DB           *gorm.DB
@@ -83,11 +87,7 @@ func NewApplication(c config.Config) *Application {
 
 	geoIP := openGeoIP(c.GeoIP)
 
-	rds := redis.NewClient(&redis.Options{
-		Addr:     c.Redis.Host,
-		Password: c.Redis.Pass,
-		DB:       c.Redis.DB,
-	})
+	rds := c.Redis.NewClient()
 	if err := rds.Ping(context.Background()).Err(); err != nil {
 		panic(err.Error())
 	}

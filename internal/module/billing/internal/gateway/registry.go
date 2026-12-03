@@ -5,8 +5,8 @@ import (
 	"errors"
 	"net/http"
 
-	paymentEntity "github.com/perfect-panel/server/internal/module/billing/entity/payment"
-	"github.com/perfect-panel/server/internal/module/billing/internal/payment"
+	paymentEntity "github.com/perfect-panel/backend/internal/module/billing/entity/payment"
+	"github.com/perfect-panel/backend/internal/module/billing/internal/payment"
 	stripeSDK "github.com/stripe/stripe-go/v81"
 )
 
@@ -71,6 +71,8 @@ var platforms = map[payment.Platform]platformSpec{
 	payment.EPay:      {open: openEPay, normalize: normalizeEPay, style: CallbackStyle{UniqueParams: true, TextReply: true, TextFailure: true}},
 	payment.AlipayF2F: {open: openAlipay, normalize: normalizeAlipay, style: CallbackStyle{TextReply: true}},
 	payment.Stripe:    {open: openStripe, normalize: normalizeStripe, style: CallbackStyle{Body: true, StatusFailure: true}},
+	payment.PayPal:    {open: openPayPal, normalize: normalizePayPal, style: CallbackStyle{Body: true, StatusFailure: true}},
+	payment.GMPay:     {open: openGMPay, normalize: normalizeGMPay, style: CallbackStyle{Body: true, TextReply: true, StatusFailure: true}},
 	payment.Cryptomus: {open: openCryptomus, normalize: normalizeCryptomus, style: CallbackStyle{Body: true, TextReply: true, TextFailure: true}},
 	payment.Waffo:     {open: openWaffo, normalize: normalizeWaffo, style: CallbackStyle{Body: true, StatusFailure: true, SignatureHeader: "X-Waffo-Signature"}},
 }

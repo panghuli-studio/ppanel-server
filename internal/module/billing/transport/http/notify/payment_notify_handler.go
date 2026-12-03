@@ -10,10 +10,10 @@ import (
 
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/protocol/consts"
-	"github.com/perfect-panel/server/internal/infra/requestctx"
-	"github.com/perfect-panel/server/internal/module/billing"
-	"github.com/perfect-panel/server/pkg/httpx"
-	"github.com/perfect-panel/server/pkg/logger"
+	"github.com/perfect-panel/backend/internal/infra/requestctx"
+	"github.com/perfect-panel/backend/internal/module/billing"
+	"github.com/perfect-panel/backend/pkg/httpx"
+	"github.com/perfect-panel/backend/pkg/logger"
 )
 
 // maxNotifyPayloadSize caps the raw body of gateways that sign it.
@@ -68,6 +68,14 @@ func PaymentNotifyHandler(service billing.Service) app.HandlerFunc {
 				header = "Stripe-Signature"
 			}
 			notification.Signature = string(ctx.GetHeader(header))
+			if platform == "PayPal" {
+				h := &notification.PayPalTransmission
+				h.ID = string(ctx.GetHeader("PAYPAL-TRANSMISSION-ID"))
+				h.Time = string(ctx.GetHeader("PAYPAL-TRANSMISSION-TIME"))
+				h.Signature = string(ctx.GetHeader("PAYPAL-TRANSMISSION-SIG"))
+				h.CertURL = string(ctx.GetHeader("PAYPAL-CERT-URL"))
+				h.Algorithm = string(ctx.GetHeader("PAYPAL-AUTH-ALGO"))
+			}
 		} else {
 			notification.Form = nativeFormValues(ctx)
 			if style.UniqueParams {

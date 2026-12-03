@@ -7,21 +7,22 @@ import (
 	"context"
 	"time"
 
-	"github.com/perfect-panel/server/internal/config"
-	dto "github.com/perfect-panel/server/internal/module/network/contract"
-	"github.com/perfect-panel/server/internal/module/network/internal/adminserver"
-	"github.com/perfect-panel/server/internal/module/network/internal/edge"
-	"github.com/perfect-panel/server/internal/module/network/internal/repo"
-	"github.com/perfect-panel/server/internal/module/network/internal/serverapi"
-	"github.com/perfect-panel/server/internal/module/network/internal/trafficstat"
-	"github.com/perfect-panel/server/internal/module/subscription"
-	"github.com/perfect-panel/server/internal/repository"
+	"github.com/perfect-panel/backend/internal/config"
+	dto "github.com/perfect-panel/backend/internal/module/network/contract"
+	"github.com/perfect-panel/backend/internal/module/network/internal/adminserver"
+	"github.com/perfect-panel/backend/internal/module/network/internal/edge"
+	"github.com/perfect-panel/backend/internal/module/network/internal/repo"
+	"github.com/perfect-panel/backend/internal/module/network/internal/serverapi"
+	"github.com/perfect-panel/backend/internal/module/network/internal/trafficstat"
+	"github.com/perfect-panel/backend/internal/module/subscription"
+	"github.com/perfect-panel/backend/internal/repository"
 	"github.com/redis/go-redis/v9"
 )
 
 // Service is the only surface other code may depend on; the implementation
 // lives under internal/ where the compiler seals it off.
 type Service interface {
+	ResolveListener(context.Context, dto.ServerCommon, bool) (dto.ServerCommon, error)
 	// Admin-side server and node management.
 	CreateServer(ctx context.Context, req *dto.CreateServerRequest) error
 	UpdateServer(ctx context.Context, req *dto.UpdateServerRequest) error
@@ -53,6 +54,8 @@ type Service interface {
 	GetServerUserList(ctx context.Context, req *dto.GetServerUserListRequest, meta RequestMeta) (*dto.GetServerUserListResponse, ResponseMeta, error)
 	QueryServerProtocolConfig(ctx context.Context, req *dto.QueryServerConfigRequest) (*dto.QueryServerConfigResponse, error)
 	PushOnlineUsers(ctx context.Context, req *dto.OnlineUsersRequest) error
+	GetServerAliveList(ctx context.Context, req *dto.GetServerUserListRequest) (*dto.GetServerAliveListResponse, error)
+	ClaimServerDevice(ctx context.Context, req *dto.ClaimServerDeviceRequest) (*dto.ClaimServerDeviceResponse, error)
 	ServerPushStatus(ctx context.Context, req *dto.ServerPushStatusRequest) error
 	ServerPushUserTraffic(ctx context.Context, req *dto.ServerPushUserTrafficRequest) error
 
@@ -74,6 +77,9 @@ type Service interface {
 // ErrManifestNotFound re-exports the edge subdomain's not-found sentinel for
 // the transport handler's status mapping.
 var ErrManifestNotFound = edge.ErrManifestNotFound
+
+// ErrServerBusy reports bounded node API work at capacity.
+var ErrServerBusy = serverapi.ErrServerBusy
 
 // RequestMeta and ResponseMeta re-export the server API's conditional-request
 // negotiation types for the transport handlers.
@@ -139,6 +145,8 @@ func New(deps Deps) Service {
 			Subscriptions: deps.Subscription,
 		}),
 		api: serverapi.NewService(serverapi.Deps{
+			Listeners:    deps.Store.Node(),
+			Reports:      deps.Store.Inbox(),
 			TrafficUsage: deps.TrafficUsage,
 			Redis:        deps.Redis,
 			Config: func() serverapi.Snapshot {
@@ -261,6 +269,14 @@ func (s *service) PushOnlineUsers(ctx context.Context, req *dto.OnlineUsersReque
 	return s.api.PushOnlineUsers(ctx, req)
 }
 
+func (s *service) GetServerAliveList(ctx context.Context, req *dto.GetServerUserListRequest) (*dto.GetServerAliveListResponse, error) {
+	return s.api.GetServerAliveList(ctx, req)
+}
+
+func (s *service) ClaimServerDevice(ctx context.Context, req *dto.ClaimServerDeviceRequest) (*dto.ClaimServerDeviceResponse, error) {
+	return s.api.ClaimServerDevice(ctx, req)
+}
+
 func (s *service) ServerPushStatus(ctx context.Context, req *dto.ServerPushStatusRequest) error {
 	return s.api.ServerPushStatus(ctx, req)
 }
@@ -276,6 +292,7 @@ func (s *service) EdgeManifest(ctx context.Context, token string) (*dto.EdgeMani
 // Store is the persistence capability required by this package. It excludes
 // unrelated repositories and application-wide transactions.
 type Store interface {
+	Inbox() repository.InboxRepo
 	adminserver.Store
 	edge.Store
 	// TrafficLog serves the traffic-log reads of the other modules.
@@ -288,4 +305,8 @@ func (s *service) RecordDailyTrafficStatistics(ctx context.Context) error {
 
 func (s *service) PruneTrafficLogs(ctx context.Context, before time.Time) (int64, error) {
 	return s.stats.PruneTrafficLogs(ctx, before)
+}
+
+func (s *service) ResolveListener(ctx context.Context, r dto.ServerCommon, traffic bool) (dto.ServerCommon, error) {
+	return s.api.ResolveListener(ctx, r, traffic)
 }

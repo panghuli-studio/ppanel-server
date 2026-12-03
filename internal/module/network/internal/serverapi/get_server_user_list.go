@@ -5,15 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 	"uuid"
 
-	dto "github.com/perfect-panel/server/internal/module/network/contract"
-	"github.com/perfect-panel/server/internal/module/network/entity/node"
-	"github.com/perfect-panel/server/pkg/httpx"
-	"github.com/perfect-panel/server/pkg/logger"
-	"github.com/perfect-panel/server/pkg/slicesx"
-	"github.com/perfect-panel/server/pkg/xerr"
+	dto "github.com/perfect-panel/backend/internal/module/network/contract"
+	"github.com/perfect-panel/backend/internal/module/network/entity/node"
+	"github.com/perfect-panel/backend/pkg/httpx"
+	"github.com/perfect-panel/backend/pkg/logger"
+	"github.com/perfect-panel/backend/pkg/slicesx"
+	"github.com/perfect-panel/backend/pkg/xerr"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 )
@@ -33,7 +35,11 @@ func placeholderServerUser() dto.ServerUser {
 }
 
 func serverUserListCacheKey(serverID int64, protocol string) string {
-	return fmt.Sprintf("%s%d:%s", node.ServerUserListCacheKey, serverID, protocol)
+	key := fmt.Sprintf("%s%d:%s", node.ServerUserListCacheKey, serverID, protocol)
+	if typ, _ := node.SplitScope(protocol); typ == Nowhere {
+		return key + ":nw3"
+	}
+	return key
 }
 
 // GetServerUserList returns the users a server serves over a protocol, from
@@ -44,7 +50,7 @@ func serverUserListCacheKey(serverID int64, protocol string) string {
 func (s *Service) GetServerUserList(ctx context.Context, req *dto.GetServerUserListRequest, meta RequestMeta) (*dto.GetServerUserListResponse, ResponseMeta, error) {
 	log := logger.WithContext(ctx)
 	response := NewResponseMeta()
-	cacheKey := serverUserListCacheKey(req.ServerId, req.Protocol)
+	cacheKey := serverUserListCacheKey(req.ServerId, req.UserScope())
 	cache, err := s.deps.Redis.Get(ctx, cacheKey).Result()
 	if err != nil && !errors.Is(err, redis.Nil) {
 		// An unreadable cache must not cost the node its user list: fall
@@ -68,7 +74,7 @@ func (s *Service) GetServerUserList(ctx context.Context, req *dto.GetServerUserL
 		}
 		return resp, response, nil
 	}
-	list, err := s.rebuildUserList(ctx, req.ServerId, req.Protocol)
+	list, err := s.rebuildUserList(ctx, req.ServerId, req.UserScope())
 	if err != nil {
 		return nil, response, err
 	}
@@ -82,16 +88,48 @@ func (s *Service) GetServerUserList(ctx context.Context, req *dto.GetServerUserL
 
 // userList is a rebuilt node user list with its cached serialization.
 type userList struct {
-	resp    *dto.GetServerUserListResponse
-	payload []byte
-	// served is false when no subscription is served and the list only
-	// carries the placeholder user.
-	served bool
+	resp       *dto.GetServerUserListResponse
+	payload    []byte
+	generation int64
+	expiresAt  time.Time
+	// A database rebuild already checked existence; a Redis list alone does not.
+	serverChecked bool
 }
 
 // rebuildUserList resolves the server protocol's user list from the database
-// and caches it for the next reader.
+// and caches it for the next reader. All endpoints share one fill per scope.
 func (s *Service) rebuildUserList(ctx context.Context, serverID int64, protocol string) (*userList, error) {
+	result := s.userListLoads.DoChan(serverUserListCacheKey(serverID, protocol), func() (any, error) {
+		// One disconnected node must not cancel a fill needed by other nodes.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), userListLoadTimeout)
+		defer cancel()
+		if err := s.userListBuilds.acquire(ctx); err != nil {
+			return nil, err
+		}
+		defer s.userListBuilds.release()
+		generation, err := s.deps.Caches.ServerCacheGeneration(ctx, serverID)
+		if err != nil {
+			return nil, err
+		}
+		// Another caller may have filled Redis since the original miss.
+		cached, err := s.readCachedUserList(ctx, serverID, protocol, generation)
+		if err == nil && cached != nil {
+			return cached, nil
+		}
+		return s.buildUserList(ctx, serverID, protocol)
+	})
+	select {
+	case <-ctx.Done():
+		return nil, userListWaitError(ctx.Err())
+	case result := <-result:
+		if result.Err != nil {
+			return nil, userListWaitError(result.Err)
+		}
+		return result.Val.(*userList), nil
+	}
+}
+
+func (s *Service) buildUserList(ctx context.Context, serverID int64, protocol string) (*userList, error) {
 	generation, err := s.deps.Caches.ServerCacheGeneration(ctx, serverID)
 	if err != nil {
 		return nil, err
@@ -104,9 +142,18 @@ func (s *Service) rebuildUserList(ctx context.Context, serverID int64, protocol 
 	if err != nil {
 		return nil, err
 	}
-	list := &userList{served: len(users) > 0}
-	if !list.served {
+	list := &userList{generation: generation, expiresAt: time.Now().Add(node.ServerCacheTTL), serverChecked: true}
+	if len(users) == 0 {
 		users = []dto.ServerUser{placeholderServerUser()}
+	}
+	if typ, _ := node.SplitScope(protocol); typ == Nowhere {
+		for index := range users {
+			key, err := node.NowhereSharedKey(users[index].UUID)
+			if err != nil {
+				return nil, fmt.Errorf("nowhere credential for subscription %d: %w", users[index].Id, err)
+			}
+			users[index].UUID = key
+		}
 	}
 	list.resp = &dto.GetServerUserListResponse{Users: users}
 	list.payload, _ = json.Marshal(list.resp)
@@ -120,13 +167,46 @@ func (s *Service) rebuildUserList(ctx context.Context, serverID int64, protocol 
 // servable subscriptions of the plans scoped to its nodes, owned by enabled
 // accounts.
 func (s *Service) servedUsers(ctx context.Context, server *node.Server, protocol string) ([]dto.ServerUser, error) {
-	nodes, err := s.deps.Nodes.ListNodes(ctx, &node.FilterNodeParams{
+	typ, listenerID := node.SplitScope(protocol)
+	if server.ListenerMode {
+		if !strings.HasSuffix(protocol, "/"+strconv.FormatInt(server.ListenerRevision, 10)) {
+			return nil, node.ErrListenerConflict
+		}
+		if listenerID == "" {
+			return nil, node.ErrListenerConflict
+		}
+		list, e := server.UnmarshalProtocols()
+		if e != nil {
+			return nil, e
+		}
+		found := false
+		for _, p := range list {
+			if p.ListenerID == listenerID && p.Type == typ && p.Enable {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, node.ErrListenerMissing
+		}
+	}
+	var enabledNodes *bool
+	if listenerID != "" {
+		typ = "" // the server-scoped ID already identifies the protocol, including old type aliases
+
+		v := true
+		enabledNodes = &v
+	}
+	nodes, err := s.deps.Nodes.ListNodes(ctx, &node.FilterNodeParams{Enabled: enabledNodes,
 		ServerId: []int64{server.Id},
-		Protocol: protocol,
+		Protocol: typ, ListenerID: listenerID,
 	})
 	if err != nil {
 		logger.WithContext(ctx).Errorw("[GetServerUserList] list the server's nodes failed", logger.Field("error", err.Error()))
 		return nil, err
+	}
+	if listenerID != "" && len(nodes) == 0 {
+		return nil, nil
 	}
 	var nodeTag []string
 	var nodeIds []int64
@@ -160,57 +240,71 @@ func (s *Service) servedUsers(ctx context.Context, server *node.Server, protocol
 	for _, id := range enabledIDs {
 		enabled[id] = struct{}{}
 	}
+	var grants []node.ListenerGrant
 	users := make([]dto.ServerUser, 0, len(served))
 	for _, item := range served {
 		if _, ok := enabled[item.Subscription.UserId]; !ok {
 			continue
+		}
+		if listenerID != "" {
+			grants = append(grants, node.ListenerGrant{Revision: server.ListenerRevision, ServerID: server.Id, ListenerID: listenerID, SubscribeID: item.Subscription.Id, UserID: item.Subscription.UserId})
 		}
 		users = append(users, dto.ServerUser{
 			Id: item.Subscription.Id, UUID: item.Subscription.UUID,
 			SpeedLimit: item.Plan.SpeedLimit, DeviceLimit: item.Plan.DeviceLimit,
 		})
 	}
+	if len(grants) > 0 {
+		if err := s.deps.Listeners.RememberListenerGrants(ctx, grants); err != nil {
+			return nil, err
+		}
+	}
 	return users, nil
 }
 
-// servedSubscriptionIDs returns the ids of the subscriptions the server
-// serves over the protocol: the users GET /v1/server/user hands the node,
-// read from that endpoint's cache. A miss rebuilds and caches the list as the
-// endpoint does, so checking a traffic report costs no per-entry lookups.
+// servedSubscriptionIDs returns an immutable, shared set. Callers must not
+// mutate it: reports and device admission use the same generation of users.
 func (s *Service) servedSubscriptionIDs(ctx context.Context, serverID int64, protocol string) (map[int64]struct{}, error) {
-	var users []dto.ServerUser
-	cached, err := s.deps.Redis.Get(ctx, serverUserListCacheKey(serverID, protocol)).Result()
-	switch {
-	case err != nil && !errors.Is(err, redis.Nil):
+	index, err := s.servedUserIndex(ctx, serverID, protocol)
+	if err != nil {
 		return nil, err
-	case cached == "":
-		list, err := s.rebuildUserList(ctx, serverID, protocol)
-		if err != nil {
-			return nil, err
-		}
-		if list.served {
-			users = list.resp.Users
-		}
-	default:
-		var resp dto.GetServerUserListResponse
-		if err := json.Unmarshal([]byte(cached), &resp); err != nil {
-			return nil, err
-		}
-		if users, err = s.withoutPlaceholder(ctx, resp.Users); err != nil {
-			return nil, err
-		}
 	}
-	ids := make(map[int64]struct{}, len(users))
-	for _, user := range users {
-		ids[user.Id] = struct{}{}
+	return index.ids, nil
+}
+
+// readCachedUserList is used only during a shared fill. The local index must
+// expire no later than the source list, including lists filled by older servers.
+func (s *Service) readCachedUserList(ctx context.Context, serverID int64, protocol string, generation int64) (*userList, error) {
+	key := serverUserListCacheKey(serverID, protocol)
+	started := time.Now()
+	pipe := s.deps.Redis.TxPipeline()
+	data := pipe.Get(ctx, key)
+	ttl := pipe.PTTL(ctx, key)
+	_, err := pipe.Exec(ctx)
+	if err != nil && !errors.Is(err, redis.Nil) {
+		return nil, err
 	}
-	return ids, nil
+	if data.Val() == "" {
+		return nil, nil
+	}
+	lifetime := ttl.Val()
+	if lifetime < 0 || lifetime > node.ServerCacheTTL {
+		lifetime = node.ServerCacheTTL
+	}
+	list := &userList{
+		resp: &dto.GetServerUserListResponse{}, payload: []byte(data.Val()),
+		generation: generation, expiresAt: started.Add(lifetime),
+	}
+	if err := json.Unmarshal(list.payload, list.resp); err != nil {
+		return nil, err
+	}
+	return list, nil
 }
 
 // withoutPlaceholder drops the stand-in user of a cached empty list. Its id
 // is a valid subscription id, so a lone entry with that id is kept only when
 // its UUID is that subscription's UUID.
-func (s *Service) withoutPlaceholder(ctx context.Context, users []dto.ServerUser) ([]dto.ServerUser, error) {
+func (s *Service) withoutPlaceholder(ctx context.Context, protocol string, users []dto.ServerUser) ([]dto.ServerUser, error) {
 	if len(users) != 1 || users[0].Id != placeholderServerUserID {
 		return users, nil
 	}
@@ -221,7 +315,14 @@ func (s *Service) withoutPlaceholder(ctx context.Context, users []dto.ServerUser
 	if err != nil {
 		return nil, err
 	}
-	if sub.UUID != users[0].UUID {
+	expected := sub.UUID
+	if typ, _ := node.SplitScope(protocol); typ == Nowhere {
+		expected, err = node.NowhereSharedKey(expected)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if expected != users[0].UUID {
 		return nil, nil
 	}
 	return users, nil

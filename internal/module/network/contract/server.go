@@ -4,13 +4,16 @@
 // schema names stay dto.*.
 package dto
 
+import "strconv"
+
 type CreateServerRequest struct {
-	Name      string     `json:"name"`
-	Country   string     `json:"country,omitempty"`
-	City      string     `json:"city,omitempty"`
-	Address   string     `json:"address"`
-	Sort      int        `json:"sort,omitempty"`
-	Protocols []Protocol `json:"protocols"`
+	ListenerMode bool       `json:"listener_mode,omitempty"`
+	Name         string     `json:"name"`
+	Country      string     `json:"country,omitempty"`
+	City         string     `json:"city,omitempty"`
+	Address      string     `json:"address"`
+	Sort         int        `json:"sort,omitempty"`
+	Protocols    []Protocol `json:"protocols"`
 }
 
 // SetServerTargetVersionRequest 设置一批节点的版本策略。
@@ -62,8 +65,9 @@ type FilterServerListRequest struct {
 }
 
 type FilterServerListResponse struct {
-	Total int64    `json:"total"`
-	List  []Server `json:"list"`
+	ListenerIDSupported bool     `json:"listener_id_supported"`
+	Total               int64    `json:"total"`
+	List                []Server `json:"list"`
 }
 
 type GetServerConfigRequest struct {
@@ -90,6 +94,21 @@ type GetServerUserListRequest struct {
 
 type GetServerUserListResponse struct {
 	Users []ServerUser `json:"users"`
+}
+
+type GetServerAliveListResponse struct {
+	Alive map[int64]int64 `json:"alive"`
+}
+
+type ClaimServerDeviceRequest struct {
+	ServerCommon
+	SID int64  `json:"uid" validate:"required,gt=0"`
+	IP  string `json:"ip" validate:"required"`
+}
+
+type ClaimServerDeviceResponse struct {
+	Allowed    bool  `json:"allowed"`
+	TTLSeconds int64 `json:"ttl_seconds"`
 }
 
 type ServerNodeConfigValues struct {
@@ -124,11 +143,13 @@ type OnlineUsersRequest struct {
 }
 
 type Protocol struct {
+	CertificateSlot string `json:"certificate_slot,omitempty"`
+	ListenerID      string `json:"listener_id,omitempty"`
 	// Common: the protocol type, such as shadowsocks, vless, vmess, hysteria2, tuic or nowhere.
 	Type string `json:"type"`
 	// Common: the inbound listening port.
 	Port uint16 `json:"port"`
-	// Version: Snell accepts 5 or 6, TUIC 5 and Nowhere 1; 0 means the protocol's default.
+	// Version: Snell accepts 5 or 6, TUIC 5 and Nowhere 3; 0 means the protocol's default.
 	Version int `json:"version,omitempty"`
 	// Snell only: the Snell v6 mode; other protocols leave it unset.
 	Mode string `json:"mode,omitempty"`
@@ -140,7 +161,7 @@ type Protocol struct {
 	Network string `json:"network,omitempty"`
 	// TLS protocols: the certificate domain and the TLS server name; REALITY also uses it as the server name.
 	SNI string `json:"sni,omitempty"`
-	// TLS/HTTP/QUIC protocols: the TLS ALPN list; Nowhere takes exactly one value, now/1 by default.
+	// TLS/HTTP/QUIC protocols: the TLS ALPN list; Nowhere requires exactly nw3.
 	ALPN []string `json:"alpn,omitempty"`
 	// TLS client compatibility: allows skipping certificate verification; inbound configurations usually ignore it, and it is not a server certificate setting.
 	AllowInsecure bool `json:"allow_insecure,omitempty"`
@@ -210,7 +231,7 @@ type Protocol struct {
 	UpMbps int `json:"up_mbps,omitempty"`
 	// Hysteria2 only: the server's download bandwidth in Mbps.
 	DownMbps int `json:"down_mbps,omitempty"`
-	// Obfuscating protocols: Hysteria2's Salamander, Snell v5's obfs or SSR's obfs method.
+	// Obfuscating protocols: Hysteria2's Salamander, Snell v5's obfs, SSR's obfs method, or Nowhere's morph (default) / none.
 	Obfs string `json:"obfs,omitempty"`
 	// SSR only: the SSR protocol method, under the JSON name protocol, which is not the top-level type.
 	SSRProtocol string `json:"protocol,omitempty"`
@@ -257,12 +278,17 @@ type Protocol struct {
 }
 
 type QueryServerConfigRequest struct {
-	ServerID  int64    `path:"server_id"`
-	SecretKey string   `form:"secret_key"`
-	Protocols []string `form:"protocols,omitempty"`
+	ListenerID      string   `json:"-"`
+	ConfigRevision  int64    `json:"-"`
+	ListenerCapable bool     `json:"-"`
+	ServerID        int64    `path:"server_id"`
+	SecretKey       string   `form:"secret_key"`
+	Protocols       []string `form:"protocols,omitempty"`
 }
 
 type QueryServerConfigResponse struct {
+	RollbackRevision       int64          `json:"-"`
+	ListenerRevision       int64          `json:"listener_revision,omitempty"`
 	TrafficReportThreshold int64          `json:"traffic_report_threshold"`
 	PushInterval           int64          `json:"push_interval"`
 	PullInterval           int64          `json:"pull_interval"`
@@ -293,23 +319,21 @@ type UpdateServerNodeConfigRequest struct {
 }
 
 type Server struct {
-	Id             int64        `json:"id"`
-	Name           string       `json:"name"`
-	Country        string       `json:"country"`
-	City           string       `json:"city"`
-	Address        string       `json:"address"`
-	Sort           int          `json:"sort"`
-	Protocols      []Protocol   `json:"protocols"`
-	LastReportedAt int64        `json:"last_reported_at"`
-	Status         ServerStatus `json:"status"`
-	// TargetVersion 是这个节点的版本策略：空串=不自动升级，latest=跟随最新，
-	// 或一个具体 tag。每个节点自己说了算，没有全局层可以回落。
-	TargetVersion string `json:"target_version"`
-	// EffectiveTargetVersion 是 latest 解析成具体 tag 之后、真正会下发的版本。
-	// 界面显示的和实际下发的必须是同一个值，所以由服务端算。
-	EffectiveTargetVersion string `json:"effective_target_version"`
-	CreatedAt              int64  `json:"created_at"`
-	UpdatedAt              int64  `json:"updated_at"`
+	ListenerRevision       int64        `json:"listener_revision,omitempty"`
+	ListenerMode           bool         `json:"listener_mode,omitempty"`
+	Id                     int64        `json:"id"`
+	Name                   string       `json:"name"`
+	Country                string       `json:"country"`
+	City                   string       `json:"city"`
+	Address                string       `json:"address"`
+	Sort                   int          `json:"sort"`
+	Protocols              []Protocol   `json:"protocols"`
+	LastReportedAt         int64        `json:"last_reported_at"`
+	Status                 ServerStatus `json:"status"`
+	CreatedAt              int64        `json:"created_at"`
+	UpdatedAt              int64        `json:"updated_at"`
+	TargetVersion          string       `json:"target_version"`
+	EffectiveTargetVersion string       `json:"effective_target_version"`
 }
 
 type ServerBasic struct {
@@ -318,14 +342,17 @@ type ServerBasic struct {
 }
 
 type ServerCommon struct {
-	Protocol  string `form:"protocol"`
-	ServerId  int64  `form:"server_id"`
-	SecretKey string `form:"secret_key"`
+	ConfigRevision int64  `json:"-" form:"-"`
+	ListenerID     string `json:"-" form:"-"`
+	Protocol       string `form:"protocol"`
+	ServerId       int64  `form:"server_id"`
+	SecretKey      string `form:"secret_key"`
 }
 
 type ServerOnlineIP struct {
-	IP       string `json:"ip"`
-	Protocol string `json:"protocol"`
+	ListenerID string `json:"listener_id,omitempty"`
+	IP         string `json:"ip"`
+	Protocol   string `json:"protocol"`
 }
 
 type ServerOnlineUser struct {
@@ -338,6 +365,8 @@ type ServerOnlineUser struct {
 }
 
 type ServerPushStatusRequest struct {
+	ListenerCertificates map[string]string `json:"listener_certificates,omitempty"`
+	ListenerRevision     int64             `json:"listener_revision,omitempty"`
 	ServerCommon
 	Cpu       float64 `json:"cpu"`
 	Mem       float64 `json:"mem"`
@@ -373,6 +402,8 @@ type ServerUser struct {
 }
 
 type UpdateServerRequest struct {
+	ListenerRevision  int64                 `json:"listener_revision,omitempty"`
+	ListenerMode      bool                  `json:"listener_mode,omitempty"`
 	Id                int64                 `json:"id"`
 	Name              string                `json:"name"`
 	Country           string                `json:"country,omitempty"`
@@ -381,4 +412,18 @@ type UpdateServerRequest struct {
 	Sort              int                   `json:"sort,omitempty"`
 	Protocols         []Protocol            `json:"protocols"`
 	ProtocolFieldSets []map[string]struct{} `json:"-"`
+}
+
+func (r ServerCommon) Scope() string {
+	if r.ListenerID == "" {
+		return r.Protocol
+	}
+	return r.Protocol + "/" + r.ListenerID
+}
+
+func (r ServerCommon) UserScope() string {
+	if r.ListenerID == "" {
+		return r.Protocol
+	}
+	return r.Scope() + "/" + strconv.FormatInt(r.ConfigRevision, 10)
 }
