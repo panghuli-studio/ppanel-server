@@ -1,0 +1,19 @@
+# 2026-12-24: Unit-test inputs and the upstream example signing secret; production signing secret verified different in home-lab#512.
+01b6425583e3ad4e8f63fde6b48b546e679d324f:internal/app/migration/v2board/start_test.go:generic-api-key:21
+01b6425583e3ad4e8f63fde6b48b546e679d324f:internal/transport/http/routes/legacy_v2board_test.go:generic-api-key:33
+23fcb1e3f260e98a5939d889ff5655067e311bcc:pkg/logger/redact_test.go:jwt:105
+23fcb1e3f260e98a5939d889ff5655067e311bcc:pkg/logger/redact_test.go:jwt:64
+286099f58ed2baf419b6eb975fe435f1f0ea573c:internal/module/identity/internal/startup/checks_test.go:generic-api-key:84
+286099f58ed2baf419b6eb975fe435f1f0ea573c:internal/module/identity/internal/startup/checks_test.go:generic-api-key:87
+2f82cded89a051f490f4d34b4549d19fcafd3ba6:internal/edgeauth/manifest_test.go:generic-api-key:35
+7f670b28bab251fd823077002200773874d7e88e:internal/logic/public/order/v2OrderLogic_test.go:generic-api-key:118
+8addcc584bc398338e6826d173717a4cde9cd159:pkg/adapter/loon/loon_test.go:generic-api-key:26
+8addcc584bc398338e6826d173717a4cde9cd159:pkg/device/device_test.go:jwt:59
+8addcc584bc398338e6826d173717a4cde9cd159:pkg/jwt/util_test.go:generic-api-key:13
+8addcc584bc398338e6826d173717a4cde9cd159:pkg/jwt/util_test.go:jwt:12
+8addcc584bc398338e6826d173717a4cde9cd159:pkg/payment/epay/epay_test.go:generic-api-key:42
+adf5525fa842455058e4e998a53d5488c61ca868:pkg/logger/redact_test.go:jwt:105
+adf5525fa842455058e4e998a53d5488c61ca868:pkg/logger/redact_test.go:jwt:64
+c4166cef6b3cf67c4b360900456c9af1252a15fc:etc/ppanel.yaml:generic-api-key:9
+d3302d2a0e8018a332f3b16e9180cdc55acc0cbe:internal/module/network/entity/node/protocol_normalize_test.go:generic-api-key:457
+e01661b94cd0796697b465f0a93fe016d0cf165e:internal/module/identity/internal/startup/startup_test.go:generic-api-key:110
